@@ -1,8 +1,15 @@
 # pascal-skills
 
-本人自建 skill 的**唯一权威副本**与版本备份。外部来源的 skill 不在这里维护，只收自己写的、要长期演进的那部分。
+本人自建 skill 的**版本归档仓库**：只做 git 版本维护与变更审计，**与实际运行完全隔离**。
 
-与 [parawiki](https://github.com/Bin-Peng/parawiki) 平级：parawiki 管「知识库怎么建」的规则包，本仓库管「agent 怎么干活」的 skill。
+与 [parawiki](https://github.com/Bin-Peng/parawiki) 平级：parawiki 管「知识库怎么建」的规则包，本仓库管「agent 怎么干活」的 skill 的版本。
+
+## 隔离原则（别破坏它）
+
+- **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
+- 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
+- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。
+- 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构
 
@@ -19,9 +26,8 @@ pascal-skills/
 约定：
 
 - **一个 skill 一个目录**，目录名与 front matter 里的 `name` 一致。
-- 本仓库是权威副本；`~/.agents/skills/<name>/` 是落地位。改动先在这里提交，再同步过去（或做 symlink 指回来）。
 - `description` 写清「什么时候用、什么时候别用」——它是 agent 决定要不要加载这个 skill 的唯一依据。
-- **脱敏泛化**：不放具体工作区名、客户/项目代号、内网主机与路径、凭据与个人数据。平台、工具、指标口径可以写，私有的东西写成通用表述（「日志平台」「某个工作区」），让 skill 换个环境也能用。
+- **脱敏泛化**：不写具体工作区名、客户/项目代号、内网主机与路径、凭据与个人数据。平台、工具、指标口径可以写，私有的东西写成通用表述（「日志平台」「某个工作区」）。
 - 不放一次性脚本的产物。
 
 ## 已有 skill
@@ -29,30 +35,46 @@ pascal-skills/
 | skill | 用途 | 依赖 |
 | --- | --- | --- |
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多 harness 并行取证的分工协议：把现象拆成三条互不重叠的取证线（网页日志 / 本机环境 / 代码调用链），各 worker 只交事实与指针，由一个汇总方出结论。只在「一个 harness 看不全」时用。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`。 |
-| [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用；两者共同决定「哪类活派给哪条 harness」。 |
-| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md`（规则入口，缺失就停）与 `system/scripts/`（lint / 索引检查）。镜像自 [parawiki](https://github.com/Bin-Peng/parawiki) 仓库，那里是权威，改完同步到这里。 |
+| [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
+| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。镜像自 [parawiki](https://github.com/Bin-Peng/parawiki)，那边是权威。 |
 
 ### 依赖关系怎么理解
 
 - **外部依赖**是 skill 文本之外必须存在的东西：CLI、服务、目标仓库的规则文件。缺了它，skill 里的命令跑不通——先装工具，而不是改写 skill 绕过。
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
-- 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回 `incident-dispatch` 的取证分工，不重复。两者可以单独使用。
-- `wikipara` 自成一体，但与 parawiki 仓库同源，**以 parawiki 为权威**，本仓库只做备份与索引。
+- 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。
+- `wikipara` 自成一体，但与 parawiki 仓库同源，**以 parawiki 为权威**，本仓库只做镜像备份。
 
-## 安装到本机
-
-skill 目录放进 `~/.agents/skills/` 即可被 agent 发现：
+## 安装（单向复制）
 
 ```bash
-# 方式一：复制（本仓库为权威副本，安装是单向的）
+# 把归档里的某个 skill 装到本机（之后两边各走各的）
 cp -R skills/incident-dispatch ~/.agents/skills/
 
-# 方式二：symlink（本机改完直接提交）
-ln -s "$PWD/skills/incident-dispatch" ~/.agents/skills/incident-dispatch
-
-# 有些 harness 也从自己的目录读，按需链过去（先确认那是真身还是链接）
-ln -sfn ~/.agents/skills/<name> ~/.codex/skills/<name>
+# 不要这样做：软链接会把归档和使用耦合成一份，破坏隔离
 ```
+
+## 回流：定时把在用的版本同步回仓库
+
+由 Orca 定时任务（每周一 09:00，名「skill 回流：比对、脱敏、提交」）执行，手工等价步骤：
+
+1. **盘点**：`ls -l ~/.agents/skills`，只取真实目录（指向 `external/` 或第三方路径的 symlink 不算自建）。
+2. **比对**：逐个 `diff -u` 在用的 `SKILL.md` 与仓库版本，差异分两类——
+   - **判据/命令/坑变了** → 要回流；
+   - **只是脱敏造成的措辞差异**（工作区名 → 通用表述）→ 正常，不算走偏。
+3. **脱敏后写入**：去掉工作区名、项目代号、内网路径、个人标识；命令与判据原样保留，不为了对齐而删内容。
+4. **提交**：`git commit -m 'chore(sync): <日期> 回流 <skill>：<为什么>'`，没有改动就不空提交，然后 `git push`。
+
+### 走偏评估（回流的重点，不是搬运）
+
+每次回流顺带回答四条，任一条不过就说清哪条判据该改：
+
+1. `description` 是否还准确——「什么时候用 / 什么时候别用」还成立吗？
+2. 文里的命令、路径、参数今天还能跑通吗？
+3. 判据有没有被一次临时结论永久化（某个模型、某条 harness 被一票判死）？
+4. 交叉引用是否还成立（`incident-dispatch` ↔ `model-routing`）？对方是否已经改了段落名或删了那节？
+
+判据级的改动由本人拍板：定时任务只搬运 + 报告，不擅自重写判据。
 
 ## 新增一个 skill
 
@@ -64,9 +86,8 @@ ln -sfn ~/.agents/skills/<name> ~/.codex/skills/<name>
 
 ## 维护节奏
 
-- 每次改 skill 都提交，提交信息写清「为什么改」（踩了什么坑、哪条判据被推翻）。
+- 每次改动都提交，提交信息写清「为什么改」（踩了什么坑、哪条判据被推翻）。
 - 一段时间没用到的 skill 不要删，先看它引用的 CLI / 平台是否还在；变了就改判据，别留着过期的路径和命令。
-- 本仓库只做版本备份，不做发布渠道：别在这里挂自动化脚本或构建产物。
 
 ## License
 
