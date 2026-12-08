@@ -1,0 +1,9 @@
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 本地草稿与临时产物，验证过才进 skills/
+/drafts/
+*.log
+*.tmp
