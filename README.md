@@ -1,14 +1,14 @@
 # pascal-skills
 
-本人自建 skill 的**版本归档仓库**：只做 git 版本维护与变更审计，**与实际运行完全隔离**。
+本人自建 skill 的**唯一权威副本**：内容只在这里改，版本只在这里审计；同时**与实际运行隔离**——不软链、不被 agent 直接加载，跑在 `~/.agents/skills/` 里的是从这里复制出去的运行副本。
 
-与 [parawiki](https://github.com/Bin-Peng/parawiki) 平级：parawiki 管「知识库怎么建」的规则包，本仓库管「agent 怎么干活」的 skill 的版本。
+原先的 parawiki 仓库已退役删除：它里面的 wikipara skill 归属本仓库；「知识库怎么建」的规则以各库自己的 `AGENTS.md` + `system/` 为准，不再有一个独立规则包仓库。
 
 ## 隔离原则（别破坏它）
 
 - **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
 - 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
-- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。
+- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。三份 skill 都以此处为**唯一权威副本**，别处出现第二份就是错的。
 - 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构
@@ -36,14 +36,14 @@ pascal-skills/
 | --- | --- | --- |
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多 harness 并行取证的分工协议：把现象拆成三条互不重叠的取证线（网页日志 / 本机环境 / 代码调用链），各 worker 只交事实与指针，由一个汇总方出结论。只在「一个 harness 看不全」时用。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
-| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。镜像自 [parawiki](https://github.com/Bin-Peng/parawiki)，那边是权威。 |
+| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是它的唯一权威副本（parawiki 仓库已退役）。 |
 
 ### 依赖关系怎么理解
 
 - **外部依赖**是 skill 文本之外必须存在的东西：CLI、服务、目标仓库的规则文件。缺了它，skill 里的命令跑不通——先装工具，而不是改写 skill 绕过。
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
 - 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。
-- `wikipara` 自成一体，但与 parawiki 仓库同源，**以 parawiki 为权威**，本仓库只做镜像备份。
+- `wikipara` 自成一体：**唯一权威副本就在本仓库**，改动只在这里做，再复制到安装位置。原先存放在 parawiki 仓库里的那份已随该仓库退役，不再两边维护。
 
 ## 安装（单向复制）
 
@@ -54,9 +54,9 @@ cp -R skills/incident-dispatch ~/.agents/skills/
 # 不要这样做：软链接会把归档和使用耦合成一份，破坏隔离
 ```
 
-## 回流：定时把在用的版本同步回仓库
+## 回流：定时核对运行副本，把改动收口回权威副本
 
-由 Orca 定时任务（每周一 09:00，名「skill 回流：比对、脱敏、提交」）执行，手工等价步骤：
+运行副本可能被人或 agent 直接改过，所以每周反向核对一次：差异该收进来就收进来，同时判断有没有走偏。由 Orca 定时任务（每周一 09:00，名「skill 回流：比对、脱敏、提交、走偏评估」）执行，手工等价步骤：
 
 1. **盘点**：`ls -l ~/.agents/skills`，只取真实目录（指向 `external/` 或第三方路径的 symlink 不算自建）。
 2. **比对**：逐个 `diff -u` 在用的 `SKILL.md` 与仓库版本，差异分两类——

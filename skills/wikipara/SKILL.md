@@ -11,10 +11,10 @@ metadata:
   requires:
     - 目标库根的 AGENTS.md        # 规则入口，缺失就停，不要凭本 skill 推断
     - 目标库 system/scripts/      # lint_content.py、update_indexes.py（--check）
-  mirror: https://github.com/Bin-Peng/parawiki/blob/main/skills/wikipara/SKILL.md
+  canonical: https://github.com/Bin-Peng/pascal-skills/blob/main/skills/wikipara/SKILL.md
 ---
 
-> **同源说明**：本文件与 [parawiki](https://github.com/Bin-Peng/parawiki) 仓库的 `skills/wikipara/SKILL.md` 是同一份 skill。改动先提到 parawiki（那里是权威，配 `bootstrap/` 与 `system/` 一起发布），再同步一份到这里。本仓库只做版本备份与集中索引。
+> **权威版本**：本文件就是 wikipara 的权威副本，在 pascal-skills 里统一维护。此前的 parawiki 仓库已退役，那边不再有这份 skill；要改就在本仓库改，再复制到实际安装位置。
 
 # WikiPARA
 
