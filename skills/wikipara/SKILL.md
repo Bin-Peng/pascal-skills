@@ -14,7 +14,7 @@ metadata:
   canonical: https://github.com/Bin-Peng/pascal-skills/blob/main/skills/wikipara/SKILL.md
 ---
 
-> **权威版本**：本文件就是 wikipara 的权威副本，在 pascal-skills 里统一维护。此前的 parawiki 仓库已退役，那边不再有这份 skill；要改就在本仓库改，再复制到实际安装位置。
+> **权威版本**：本文件是 wikipara 的权威源，在 pascal-skills 里统一维护。parawiki 仓库里那份是 `bootstrap/init_vault.py --install-skill` 用的分发副本，只能从本仓库同步过去，不要反向改。
 
 # WikiPARA
 

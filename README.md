@@ -2,13 +2,13 @@
 
 本人自建 skill 的**唯一权威副本**：内容只在这里改，版本只在这里审计；同时**与实际运行隔离**——不软链、不被 agent 直接加载，跑在 `~/.agents/skills/` 里的是从这里复制出去的运行副本。
 
-原先的 parawiki 仓库已退役删除：它里面的 wikipara skill 归属本仓库；「知识库怎么建」的规则以各库自己的 `AGENTS.md` + `system/` 为准，不再有一个独立规则包仓库。
+wikipara 的权威源也在这里。parawiki 仓库暂时保留（它的 `bootstrap/init_vault.py --install-skill` 仍从自己仓库里取 skill 分发），其中那份 `skills/wikipara/SKILL.md` 是**分发副本**，只能从本仓库同步过去。是否注销 parawiki 推迟到 wikipara 相关工作阶段性落地后再定。
 
 ## 隔离原则（别破坏它）
 
 - **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
 - 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
-- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。三份 skill 都以此处为**唯一权威副本**，别处出现第二份就是错的。
+- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。三份 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。
 - 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构
@@ -36,14 +36,14 @@ pascal-skills/
 | --- | --- | --- |
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多 harness 并行取证的分工协议：把现象拆成三条互不重叠的取证线（网页日志 / 本机环境 / 代码调用链），各 worker 只交事实与指针，由一个汇总方出结论。只在「一个 harness 看不全」时用。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
-| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是它的唯一权威副本（parawiki 仓库已退役）。 |
+| [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |
 
 ### 依赖关系怎么理解
 
 - **外部依赖**是 skill 文本之外必须存在的东西：CLI、服务、目标仓库的规则文件。缺了它，skill 里的命令跑不通——先装工具，而不是改写 skill 绕过。
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
 - 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。
-- `wikipara` 自成一体：**唯一权威副本就在本仓库**，改动只在这里做，再复制到安装位置。原先存放在 parawiki 仓库里的那份已随该仓库退役，不再两边维护。
+- `wikipara` 自成一体：**权威源就在本仓库**，改动只在这里做，再复制到安装位置。parawiki 里那份是给 `bootstrap/init_vault.py --install-skill` 用的分发副本，方向永远是从这里同步过去，不许反向改。
 
 ## 安装（单向复制）
 
