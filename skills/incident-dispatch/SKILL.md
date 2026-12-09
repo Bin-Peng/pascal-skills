@@ -1,6 +1,6 @@
 ---
 name: incident-dispatch
-description: 用多个 harness 并行取证的分工协议：把现象拆成三条互不重叠的取证线（网页日志、本机环境、代码调用链），各 worker 只交事实与指针，由一个汇总方出结论。仅在「一个 harness 看不全、要跨 agent 同时取证」时使用，用 `orca orchestration worker-start` 派工。只查一个信息面、或所在项目已自带 incident-* 系列 skill 时不要用本 skill。
+description: 多源取证默认使用的多 harness 并行分工协议：现象跨两个以上信息面、或同一面有多个独立条目时，主 agent 先用 Orca 并行派工；每个 worker 只交事实与指针，再调用项目已有的 incident-* 流程完成本系统查询，最后由一个汇总方出结论。单一信息面、巡检或处置动作不用本 skill。
 metadata:
   requires:
     - orca-cli        # worker-start / 回传报告
@@ -10,7 +10,7 @@ metadata:
 
 # 排查调度（多 harness 取证 + 单点汇总）
 
-> **先确认该不该用**：所在项目已经自带 `incident-*` 系列（orchestrator / log / db / code / …）时，用那套，它对本系统的连接方式和字段更准。本 skill 只管「跨 harness 派工取证」这一层。
+> **与项目 incident-* 的关系是两层，不是二选一**：本 skill 负责外层「分几路、派给谁、怎么汇总」；项目自带的 `incident-orchestrator` / `incident-log` / `incident-db` / `incident-code` 负责内层「在这个系统里怎么查」。多源任务先按本 skill 派工，每个 worker 再调用对应的项目 skill。项目 skill 对连接方式、字段和边界的规定优先，本 skill 不复制它们。
 
 ## 0. 先看你是谁
 
@@ -23,6 +23,13 @@ metadata:
 
 - 现象跨了至少两个信息面（平台日志 / 本机运行态 / 代码与提交历史），单个 harness 要么看不到，要么只看到一半。
 - 结论要能被人复核，而不只是「我觉得是这里」。
+- 任务本身是横向排序或对账（同一时间窗的作业耗时排名、慢 SQL 归因、成本拆分），数据源天然分散。
+- 同一取数面内有多个互相独立的横向条目（N 个慢作业、多台机器、多个仓），每个条目用同一套方法过一遍。
+- 预计要串行跑十几次查询才能凑齐结果；到这个步数说明取证面本来就宽，默认分发，不要一个人从头查到尾。
+
+**多源取证默认分发，这是默认工作方式，不是优化选项。** 主 agent 先按信息面拆任务，再并行派工；不要串行查完三个面之后才补派。自查信号：同一轮已经连查三个以上取数面，立即停下，把已得事实写进每份 spec 的「已知事实」段后改为派工。
+
+**同一个通道里反复试错语法，是最强的分发信号。** 连续两三轮在同一种查询语法或字段名上被打回，说明每条线的学习成本要各自付一遍；分发后每个 worker 自己承担一次，汇总方只付一次汇总成本。
 
 **不用**：
 
@@ -38,9 +45,11 @@ metadata:
 | 本机 / 环境取证 | 短命令密集、可回滚试错（Pi 等） | 进程、端口、依赖、配置、磁盘、网络 | 命令 + 原始输出 + 时间戳 |
 | 代码取证 | 代码能力最强的 harness（Claude Code、Codex 等） | 调用链、改动历史、相关测试 | `file:line` + diff + 测试输出 |
 
-**worker 数固定 3，不因为难就加到 4–5。** 多一条取证线只是多一份自信，不会多一份证据。真要加，先说明它覆盖的是哪条线看不到的面。
+**默认三条线，按任务裁剪；只有确实没有该信息面时才省掉一线。** worker 数不因为任务难就加到 4–5。多一条取证线只是多一份自信，不会多一份证据。
 
-每条线的边界必须写进 spec：只取证，不给根因，不改任何东西。
+每条线的边界必须写进 spec：只取证，不给根因，不改任何东西。worker 必须调用项目已有的对应 `incident-*` skill；项目没有该流程时，才按本 skill 的通用判据执行。
+
+**同一面横向多条目是例外**：多条任务共享一个取数面、彼此无依赖时，可以按条目分派同一 harness 多次，必要时扩到 4 个。先派一个能力盘点型 worker 确认该面到底能取到什么（索引、SQL 日志、字段名），它的结论决定其余 worker 的证据强度；能力不够时，其余结果只能标「推断」，不能标「证实」。
 
 ## 2. 派活的判据（单条可用，不依赖 §1）
 
@@ -52,7 +61,7 @@ metadata:
 - **换模型族必须重测 harness**：同一 harness 跨模型波动可达十几点，别假设上次的结论还在。
 - **省成本先减步数**，不是减提示词。
 
-组与 agent 的当前映射、何时覆盖默认组、命令和已知坑，见 `model-routing` skill。
+组与 agent 的当前映射、何时覆盖默认组、命令和已知坑，见 `model-routing` skill。项目已有的 `incident-*` skill 优先规定本系统的查询方法与边界。
 
 打折扣：工具类榜单每格只有 29–30 题，1–2 题差不是结论；榜单口径不同，跨表不可直接比；用时先重查。
 
@@ -91,19 +100,52 @@ open_questions: ["是否与 14:00 的发布有关，需比对 release 记录"]
 5. 汇总输入是证据包摘要，不是 worker 的散文。
 6. 出结论前过项目既有的校验（如 `incident-validator` 一类）；汇总结果落到项目的 LOG / STATE 或对应 issue / item 上。
 
-## 5. 落地命令（Orca）
+## 5. Orca 落地
+
+先确认三件事，否则 worker 会起不来或起错地方：
+
+1. **spec 写文件，用 `--spec-file`**，不要内联长文本。
+2. **`--worktree` 指向项目工作区**，不是 bot 自己的 folder 家目录。用 `orca worktree ps --since 7d` 找到项目对应的 `id:<repoId>::<项目绝对路径>`，原样传递。
+3. **`--name` 只属于 `new-child` / `new-top-level`**；配已有 worktree 或 `current` 会报 Creation/setup 参数错误。
+
+最小可用命令：
 
 ```bash
-orca orchestration worker-start --agent hermes --item <n> --spec '只在日志平台取证…（贴 §3 格式）'
-orca orchestration worker-start --agent pi     --item <n> --spec '只跑本机诊断命令…（贴 §3 格式）'
-orca orchestration worker-start --agent claude --item <n> --spec '只读代码定位调用链…（贴 §3 格式）'
+ORCA="${ORCA_CLI_COMMAND:-orca}"
+$ORCA orchestration worker-start --environment local \
+  --spec-file dispatch/w1.md --worktree 'id:<repoId>::<项目绝对路径>' \
+  --task-title '日志侧取证' --agent hermes
 ```
 
-- 三个 worker 都挂同一个 item，证据回到 item 上，不另建状态文件。
-- 回传走 Orca：worker 报告 + `--file` 附件；**不建 `.agent/results` 目录、不建第二个 STATE**（那是通用接力配方，会和 Orca item 变成两套状态权威）。
-- 只有排查对象本身带 `.agent/` 协议、且需要跨会话接续时，才套那份配方。
+并行拉起三条线，每条 receipt 单独落盘：
 
-没有 Orca 时：三份 spec 照 §1 写清边界，分别交给三个会话 / 人或 agent 一次跑完，回执按 §3 收，汇总仍是一人。
+```bash
+d=dispatch/receipts; mkdir -p "$d"
+$ORCA orchestration worker-start --environment local --spec-file dispatch/w1.md \
+  --worktree "$WT" --task-title '日志侧取证' --agent hermes >"$d/w1.out" 2>"$d/w1.err" & p1=$!
+$ORCA orchestration worker-start --environment local --spec-file dispatch/w2.md \
+  --worktree "$WT" --task-title '环境侧取证' --agent pi     >"$d/w2.out" 2>"$d/w2.err" & p2=$!
+$ORCA orchestration worker-start --environment local --spec-file dispatch/w3.md \
+  --worktree "$WT" --task-title '代码侧取证' --agent claude >"$d/w3.out" 2>"$d/w3.err" & p3=$!
+for p in $p1 $p2 $p3; do wait "$p"; echo "worker $p exit $?"; done
+```
+
+读 receipt 的规则：
+
+- 失败先看 `.err` 原文，按报错改 flag，不要盲目重试同一串参数。
+- `state=ready` 且有 `dispatchId=` 才算启动。收到「Orca wakes you when workers report」就结束本轮等唤醒，不轮询 terminal。
+- `--agent hermes` 在某些 bot home 下可能回落为 terminal 模式；receipt 的 `modeDetail` 会说明，这是降级不是失败。
+- 在 Orca bot 的 item 场景下，每个 worker 都加 `--item <n>`；独立排查没有 item 时可省，不要为了凑参数另建状态文件。
+- 回传走 Orca worker 报告与 `--file`；不建 `.agent/results` 目录、不建第二个 STATE。
+- 只有排查对象本身带 `.agent/` 协议且需要跨会话接续时，才套该项目的接力协议。
+
+### spec 必须包含
+
+- **已知事实段**：已查实的实例 ID、时间窗、行数、字段单位、库表名，原样写进每份 spec，注明「可直接用，不必重查」。
+- **已知坑段**：通道的已知失败模式、时间字段格式、schema 要求、禁用通道，以及汇总方已踩过的语法错。worker 只读 spec，不写它会再撞一次。
+- **基础数据表**：横向多条目时列出每条目的主键、机器/线程、耗时、行数、重试次数，让 worker 自己能看出反例。
+- **编号问题清单**：5–8 条必须回答的问题，每条要求附实际数据行，避免交回不可核验的散文。
+- **只读边界与自检命令**：例如要求结束时 `git status --porcelain` 为 0。
 
 ## 6. 止损
 
@@ -113,7 +155,7 @@ orca orchestration worker-start --agent claude --item <n> --spec '只读代码�
 
 ## 7. 用起来之后
 
-本协议**未做 A/B**。补偿措施：
+本协议未做 A/B，按小范围上线后的真实使用复核：
 
 - 前 3 次真实使用逐次留记录：派了几个 worker、各自几条证据、汇总结论能否指到原始数据、墙钟。
 - 3 次后回看：命中率没有明显好于「一个强 harness 全包」的话，只保留工具可达性那半（能开网页的那条、能跑本机命令的那条），不做多 harness 汇总。
