@@ -8,7 +8,7 @@ wikipara 的权威源也在这里。parawiki 仓库暂时保留（它的 `bootst
 
 - **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
 - 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
-- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。三份 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。
+- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。本仓库收录的 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。
 - 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构
@@ -37,12 +37,16 @@ pascal-skills/
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多源取证的外层分工：跨两个以上信息面、或同一面有多个独立条目时，默认用 Orca 并行派工；worker 只交事实与指针，并调用项目已有 `incident-*` 完成本系统查询，最后由一个汇总方出结论。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`；项目内的查询方法仍由项目自己的 `incident-*` 规定。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
 | [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |
+| [skill-management](skills/skill-management/SKILL.md) | skill 的归属、迁移与验收：项目/bot/公共池分层判据，公共池再分类，单一真身与投影，凭据隔离，迁移后校验清单；含 Changliang 16 个 skill 迁移案例。 | 外部：公共池 `~/.agents/skills/AGENTS.md`、目标项目根 `AGENTS.md` 与 `.agents/skills/index.md`。内部：跨 Agent 发现机制引用 Hermes 的 `cross-agent-skill-library`，不复制。 |
+
+> `skill-management` 自身属于公共池 `general/`：安装时放 `~/.agents/skills/general/skill-management/`，再建一级相对软链 `skill-management -> general/skill-management`。`incident-dispatch` / `model-routing` 是历史顶层实体，保持现状。
 
 ### 依赖关系怎么理解
 
 - **外部依赖**是 skill 文本之外必须存在的东西：CLI、服务、目标仓库的规则文件。缺了它，skill 里的命令跑不通——先装工具，而不是改写 skill 绕过。
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
 - 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。项目自带的 `incident-*` 是 `incident-dispatch` 的内层执行流程，不复制其连接方式、字段与边界。
+- `skill-management` 不新增内部依赖：cc-switch、Hermes 分层与 Orca 来源标注指向 Hermes 的 `cross-agent-skill-library`，属于外部依赖，本仓库不复制其机制说明。
 - `wikipara` 自成一体：**权威源就在本仓库**，改动只在这里做，再复制到安装位置。parawiki 里那份是给 `bootstrap/init_vault.py --install-skill` 用的分发副本，方向永远是从这里同步过去，不许反向改。
 
 ## 安装（单向复制）
@@ -53,6 +57,8 @@ cp -R skills/incident-dispatch ~/.agents/skills/
 
 # 不要这样做：软链接会把归档和使用耦合成一份，破坏隔离
 ```
+
+新 skill 的落点按 `~/.agents/skills/AGENTS.md` §2.1：放分类目录并建一级相对软链；示例里的 `incident-dispatch` 是历史顶层实体，保持现状。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 
