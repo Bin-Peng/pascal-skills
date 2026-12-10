@@ -168,7 +168,7 @@ diff <(realpath ~/.codex/skills/<skill>) <(realpath <project>/.agents/skills/<sk
 | 5 | 投影收敛 | `realpath` 两侧一致；不是「能打开」就算 |
 | 6 | 索引链接 | 项目 `index.md` 的相对链接全部可达 |
 | 7 | 凭据 | 凭据/运行态文件都被 `git check-ignore` 命中 |
-| 8 | 真实加载 | `hermes skills list` 的 Category 正确；实际跑一次自带脚本或真实调用 |
+| 8 | 真实加载 | `hermes skills list` 能看到且 enabled；`external_dirs` 来源统一显示 `external`，不要拿它判断子分类；实际跑一次自带脚本或真实调用 |
 | 9 | 旧路径 | 正文、配置、插件里没有指向旧位置的 `agents/skills/<skill>` |
 | 10 | 提交范围 | `git status --porcelain` 只有预期文件；没有把别的项目/工作区带进来 |
 
@@ -263,12 +263,12 @@ say '8. 提交范围'
 
 ## 6. 真实案例：16 个运维 skill 从公共池下沉到项目（2026-12-07）
 
-- **背景**：长亮（Changliang）专用的事故排查、批量、日志、DB、VM 能力共 16 个，原先放在公共池 `~/.agents/skills/`，会被所有扫公共池的 harness 读到，触发词与项目自带流程重叠。
-- **归属判定**：换项目不再有用 → 项目级；落 APStack6 `<workspace>/.agents/skills/`，不留在公共池。
-- **第一次做错**：只把公共池的软链改指项目，真身仍留在公共池。公共池还是真身，项目只是入口；项目一移动就断，公共池也仍被扫到。当天改为 `mv` 实体迁移，commit `c6ec92c`。
+- **背景**：某运维分身专用的事故排查、批量、日志、DB、VM 能力共 16 个，原先放在公共池 `~/.agents/skills/`，会被所有扫公共池的 harness 读到，触发词与项目自带流程重叠。
+- **归属判定**：换项目不再有用 → 项目级；落 `<workspace>/.agents/skills/`，不留在公共池。
+- **第一次做错**：只把公共池的软链改指项目，真身仍留在公共池。公共池还是真身，项目只是入口；项目一移动就断，公共池也仍被扫到。当天改为 `mv` 实体迁移。
 - **迁移收尾**：公共池真身与一级别名删除；Codex/Claude 的 16 个投影改指项目真身；Hermes 的 VM DBX MCP 脚本路径同步改指；项目 `.agents/skills/index.md` 登记清单与迁移说明。此后如为兼容再建跨根别名，必须登记例外；绝对路径别名会被 §5 脚本标为 `ABSOLUTE`。
-- **校验数字**：迁移当时公共池 `SKILL.md` 27→11、文件 1510→349、一级软链 23→7；16 个 skill 在 Codex/Claude 的投影 `realpath` 收敛；无悬空软链；索引链接可达；`win-vm-toolkit` 凭据自检 PASS。
-- **运行态隔离**：`ai-incident-investigator/outputs/`、`win-vm-toolkit/.vmrc` 等按项目 `.gitignore` 留在磁盘不入库。
+- **校验数字**：迁移当时公共池 `SKILL.md` 27→11、文件 1510→349、一级软链 23→7；16 个 skill 在 Codex/Claude 的投影 `realpath` 收敛；无悬空软链；索引链接可达；带凭据的 VM 工具 skill 自检 PASS。
+- **运行态隔离**：事故排查 skill 的 `outputs/`、VM 工具 skill 的 `.vmrc` 等按项目 `.gitignore` 留在磁盘不入库。
 - **现行规则来源**：公共池 `AGENTS.md` §5（迁移五类依赖与强制校验）、§6.2（企微投影）、§6.5（本例 16 个）；项目 `.agents/skills/index.md`（清单与迁移登记）。
 - **教训**：迁移完成后再扫一遍一级别名是否绝对路径。跨根绝对软链能跑，但目标工作区一移动就断，也不符合公共池「一级别名必须相对路径」的约定。
 
