@@ -474,6 +474,16 @@ class PilotClient:
             return int(result.get("count", 0))
         return None
 
+    def tasks(self) -> list[dict]:
+        payload = self._get("/api/v1/tasks")
+        result = payload.get("result") if isinstance(payload, dict) else None
+        return result if isinstance(result, list) else []
+
+    def memory_stats(self) -> dict:
+        payload = self._get("/api/v1/stats/memories")
+        result = payload.get("result") if isinstance(payload, dict) else None
+        return result if isinstance(result, dict) else {}
+
     # ---------------- polling helpers ----------------
 
     def find_until(self, predicate, *, timeout: float = 90, interval: float = 3.0, **kwargs):

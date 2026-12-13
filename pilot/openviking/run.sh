@@ -25,8 +25,12 @@ case "$command" in
     shift
     exec python3 ov_pilot.py cleanup "$@"
     ;;
+  pi)
+    shift
+    exec pi/run_pi_suite.sh "$@"
+    ;;
   *)
-    echo "usage: $0 {offline|live|preflight|query|cleanup} [args...]" >&2
+    echo "usage: $0 {offline|live|preflight|query|cleanup|pi} [args...]" >&2
     exit 2
     ;;
 esac

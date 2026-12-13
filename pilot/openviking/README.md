@@ -24,6 +24,7 @@
 | `fixtures/` | 4 个虚构样本（事实 v1、事实 v2 更正版、运维手册、无关干扰文）。 |
 | `tests/` | 离线测试：本地 HTTP stub 测客户端；内存 fake 跑完整验收驱动。无需服务。 |
 | `run.sh` | 复跑入口。 |
+| `pi/` | 隔离 Pi 主动召回试点：只读 MCP、项目规则、真实模型回合、证据与断言；默认关闭。见 [`pi/README.md`](pi/README.md)。 |
 
 ## 环境参数
 
@@ -46,8 +47,12 @@
 | 2026-12-13T17:52:19Z | `/ready` 全 ok；`openviking-server doctor` 全 PASS（Config/Python/Native/AGFS/Auth/Embedding/VLM/Ollama）。 |
 | 2026-12-13T17:56:35Z | 最终验收生成，11 项全 PASS。 |
 | 2026-12-13T17:57:10Z | 复检 `/health`、`/ready` 仍 ok。 |
+| 2026-12-13T18:04Z | 复检发现 17:58Z 后进程已退出，19345/19346 无监听；再次执行 `start.sh`。 |
+| 2026-12-13T18:04:41Z | 重启独立 Ollama（pid 62215）与 OpenViking（pid 62235）；`/health` 200，`/ready` 全 ok。 |
+| 2026-12-13T18:12Z | Pi 主动召回 5 个用例（enabled/no-rule/unrelated/disabled/unreachable）全部通过。 |
+| 2026-12-13T18:09Z | 复检 `/health` 仍 ok。 |
 
-服务**保持运行**，方便后续复验；停止用 `~/openviking-pilot/stop.sh`。该试点无守护进程，机器重启后需手动 `start.sh`。
+服务**当前保持运行**（pid 62235 / 62215），方便后续复验；停止用 `~/openviking-pilot/stop.sh`。该试点无守护进程，机器重启后需手动 `start.sh`；前一轮 nohup 进程在 17:58Z 后退出，说明它仍可能随外部生命周期结束。
 
 ## 复跑
 
@@ -67,7 +72,10 @@ OV_PILOT_ENABLED=1 ./run.sh live --deadline 420
 OV_PILOT_ENABLED=1 ./run.sh query "Nimbus relay window duration" \
   --target viking://resources/ov-pilot-pascal-skills/<run-id>
 
-# 5) 只清理本试点命名空间下的 run 目录
+# 5) 隔离 Pi 主动召回全矩阵（真实模型回合；默认关闭，需显式开关）
+OV_PILOT_ENABLED=1 ./run.sh pi
+
+# 6) 只清理本试点命名空间下的 run 目录
 OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 ```
 
@@ -101,16 +109,18 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 4. **`.overview.md` 是资源根摘要，`.abstract.md` 是目录级概述。** 更正后要扫两者：前者应出现新值，两者都不应再出现旧值；`abstract` 可能本来就不含具体事实，不能用“必须出现新值”去要求它。
 5. **`fs/tree` 默认隐藏点文件。** 扫 sidecar 必须带 `show_all_hidden=true`，否则会得到“没有 sidecar”的假阴性。
 6. **服务重启/不可用会被正常降级。** 预检失败时全部 live 场景 SKIP，`degradation` 仍 PASS，不会抛栈或挂住；正常异步写在语义 worker 失败时会回退为 `defer_processing=true` + `vectors_only`，正文仍可更正，但 `correction_semantics` 会明确记为 DEGRADED。
-7. **“新会话”用无会话的 `/search/find` + 全新子进程模拟**，不依赖任何 session 状态；这比在同进程里复用客户端更接近 agent 新开会话的检索路径，但它仍是**脚本显式检索**，不是 Pi 的自动召回（见下节）。
+7. **验收驱动里的“新会话”是脚本显式检索**：用无会话的 `/search/find` + 全新子进程模拟，不依赖 session 状态；它不等同于 Pi 新会话的自动召回。Pi 侧另做了隔离试点，见下节与 [`pi/README.md`](pi/README.md)。
 
-## Pi 新会话自动召回状态
+## Pi 新会话主动召回状态
 
-**未接入、未实测自动召回。** 当前证据：
+**试点路径已接入并用真实 Pi 模型回合验证；默认 Pi 配置仍未改动。**
 
-- `~/.pi/agent/mcp.json` 只有 `magpie-settings` 和 `exa`；`pi mcp list` 同样只列出这两个 server，没有 `openviking`。
-- 本项目没有 `.pi/mcp.json`，`~/.pi/agent/skills/` 为空，`~/.pi/agent/extensions/` 只有 Orca 与 Magpie 扩展，没有 OpenViking 扩展或召回钩子。
-- 用临时 `--agent-dir` 配置单独验证过端点兼容性：Pi 能连上 `http://127.0.0.1:19345/mcp`，列出 28 个工具（`find`、`search`、`read`、`write`、`remember`、`forget` 等），连接成功；那是临时测试配置，已删除，**不是**真实会话的配置。
-- 因此本目录的验收全部是脚本显式检索（`acceptance.py` / `ov_pilot.py query`，fresh process + `/search/find`），**不是** Pi 新会话自动召回。要声称自动召回，需另行把 OpenViking MCP 加入 Pi 用户级或项目级 `mcp.json`、补一条检索时机指令/skill，并在真实新会话里观察工具调用；本次按“先不扩大”要求没有改全局 harness。
+- 隔离入口在 `pi/`：私有 agent dir（只含 minimal `models.json`/`settings.json`/`mcp.json`）、临时 cwd、项目 `AGENTS.md` 规则；默认不带 `--case` 即退出 3，不跑模型、不连服务。
+- MCP 只暴露 7 个只读工具（`find/search/read/list/tree/grep/glob`），`write/edit/remember/forget/add_resource` 等在 `toolExposure` 中为 `hidden`；runner 的 `--tools` 白名单同时只列这 7 个。
+- 真实 `group/coding` 回合（2026-12-13T18:12Z）：相关问题上，模型在最终回答前调用 `mcp__openviking__find` → `mcp__openviking__read`，答案使用更正后的 **23 minutes**，并引用 canonical URI；无关问题 0 次调用，禁用基线 0 次调用且拒绝编造，MCP 关闭端口 3.55s 内回答“无法验证”。
+- **不是 harness 自动注入**：首个工具调用前的 JSONL 前缀没有事实值；去掉项目规则（`no-rule`）后模型仍会自行调用 `search/find/read`，说明是 harness 暴露工具 + 模型主动调用，项目规则用于稳定约束“先检索、再引用”。
+- **自动捕获未验证/未观察到**：只读回合前后 OpenViking 任务列表无新增、`total_memories` 不变（12），没有 `session_commit`/`remember`。
+- **默认 Pi 仍是关闭的**：`~/.pi/agent/mcp.json` 只有 `magpie-settings`、`exa`；本项目没有 `.pi/mcp.json`，`~/.pi/agent/skills/` 为空。要改变真实默认新会话，需另行显式配置并评审，而不是本次试点自动生效。
 
 ## 报告与清理
 
@@ -120,6 +130,6 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 ## 后续（不在本次范围）
 
-- 若要把“Pi 新会话自动召回”变成事实：先按 `pi` 的 MCP 配置加 `openviking` server，再补检索时机规则/skill，最后用真实新会话验证；仍需只喂合成样本。
+- 若要把“Pi 新会话主动召回”推到默认用户配置：先显式加 `openviking` MCP server、补检索时机规则，再用真实新会话复跑 `pi/` 的对照；仍需只喂合成样本。
 - 若试点保留：按 `skill-management` 的判据决定它是项目 `.agents/skills/` 还是公共池 `general/`；不要把本目录直接复制成第二份真源。
 - 分组共享/ACL 仍未启用；如要扩大，另行评审数据边界、身份与脱敏。

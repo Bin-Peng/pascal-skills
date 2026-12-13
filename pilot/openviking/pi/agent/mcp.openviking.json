@@ -1,0 +1,20 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "openviking": {
+      "url": "http://127.0.0.1:19345/mcp",
+      "description": "Loopback OpenViking pilot; read-only synthetic recall only",
+      "exposure": "direct",
+      "toolExposure": {
+        "find": "direct",
+        "search": "direct",
+        "read": "direct",
+        "list": "direct",
+        "tree": "direct",
+        "grep": "direct",
+        "glob": "direct",
+        "*": "hidden"
+      }
+    }
+  }
+}
