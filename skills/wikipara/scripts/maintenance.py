@@ -167,7 +167,19 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(argv)
     try:
-        check_params(args, argv)  # ① 参数形态（S0 必须可用）
+        ctx = check_params(args, argv)  # ① 参数形态（S0 起可用）
+        if args.cmd == "install":
+            # S1：install 最小版（复制覆盖集 + digest，不置只读；S6 定稿）
+            from lib import install as install_mod
+            source = Path(args.source) if args.source else Path(__file__).resolve().parents[1]
+            result = install_mod.install(ctx["vault"], source)
+            if args.json:
+                print(install_mod.report_json(result))
+            else:
+                print(f"installed {result['vault']}/.agents/skills/wikipara "
+                      f"(version={result['version']} files={len(result['files_written'])})")
+                print(f"pack_digest={result['pack_digest']}")
+            return 0
         # ②–⑦ 属于后续切片（suspend/preflight/baseline/ER/kill/执行）。
         # S0 骨架到此为止：绝不在未实现的状态下触碰库或证据根。
         raise NotImplementedError(

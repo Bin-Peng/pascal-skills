@@ -145,13 +145,19 @@ class NoWritesBeyondParams(unittest.TestCase):
         self.assertEqual(sorted(p.as_posix() for p in self.tmp.rglob("*")), snapshot)
         self.assertFalse(er.exists())
 
-    def test_install_does_not_touch_vault_before_s1(self):
-        snapshot = sorted(p.as_posix() for p in self.tmp.rglob("*"))
-        r = run_maint("install", "--vault", str(self.vault),
-                      "--source", str(F.PACK_ROOT))
-        self.assertEqual(r.returncode, 70, r.stderr)
-        self.assertEqual(sorted(p.as_posix() for p in self.tmp.rglob("*")), snapshot)
-        self.assertFalse((self.vault / ".agents").exists())
+    def test_install_writes_only_runtime_copy(self):
+        """S1：install 只写 <W>/.agents/skills/wikipara（S6 才加只读位）。"""
+        (self.vault / "AGENTS.md").write_text("# AGENTS.md\n")
+        before = {p.as_posix() for p in self.vault.rglob("*")}
+        r = run_maint("install", "--vault", str(self.vault), "--source", str(F.PACK_ROOT))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = {p.as_posix() for p in self.vault.rglob("*")}
+        allowed_root = str(self.vault / ".agents")
+        extra = {p for p in after - before if not p.startswith(allowed_root)}
+        self.assertEqual(extra, set(), f"install 越界写入：{extra}")
+        dest = self.vault / ".agents" / "skills" / "wikipara"
+        self.assertTrue((dest / "skills-lock.json").is_file())
+        self.assertTrue((dest / "scripts" / "maintenance.py").is_file())
 
 
 if __name__ == "__main__":
