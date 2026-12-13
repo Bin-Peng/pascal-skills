@@ -215,6 +215,24 @@ def main(argv=None) -> int:
                 as_json=bool(args.json),
             )
             return pipeline.run(op, gate_ctx)
+        if args.cmd == "upgrade":
+            from lib import pipeline, upgrade
+            mode = "check" if args.check else ("repair" if args.repair else "approve")
+            try:
+                op = upgrade.UpgradeOperation(mode, bool(args.json))
+            except NotImplementedError as exc:
+                print(f"not-implemented: {exc}", file=sys.stderr)
+                return NOT_IMPLEMENTED
+            gate_ctx = pipeline.Ctx(
+                vault=ctx["vault"],
+                vid=paths.vault_id(ctx["vault"]),
+                pack=PACK,
+                tools_pack=ctx["vault"] / pipeline.RUNTIME_COPY,
+                argv=argv,
+                er=ctx["er"],
+                as_json=bool(args.json),
+            )
+            return pipeline.run(op, gate_ctx)
         if args.cmd == "install":
             # S1：install 最小版（复制覆盖集 + digest，不置只读；S6 定稿）
             from lib import install as install_mod
@@ -230,7 +248,7 @@ def main(argv=None) -> int:
         # ②–⑦ 属于后续切片（suspend/preflight/baseline/ER/kill/执行）。
         # S0 骨架到此为止：绝不在未实现的状态下触碰库或证据根。
         raise NotImplementedError(
-            f"{args.cmd}: S0 只交付命令面与 ① 参数校验；"
+            f"{args.cmd}: 命令面与 ①–⑦ 中本片未覆盖的部分；"
             f"GATE ②–⑦ 与执行体按派工单在 S2–S8 落库（零写入边界见文件头）")
     except WikiparaError as e:
         tag = {ExitCode.REFUSED: "refused", ExitCode.SUSPENDED: "suspended",

@@ -30,7 +30,7 @@ from pathlib import Path
 from lib import apply as apply_mod
 from lib import baseline as baseline_mod
 from lib import clock, compliance, candidates as candidates_mod
-from lib import evidence, runid, suspend
+from lib import evidence, runid, skillpack, suspend
 from lib.errors import (Aborted, Blocked, ExitCode, Failed, Refused, Suspended,
                         WikiparaError)
 
@@ -160,7 +160,12 @@ class _ReadonlyPreflightMixin:
     @staticmethod
     def _shape_and_version(ctx: Ctx, *, need_git: bool) -> None:
         manifest = compliance.load_manifest(ctx.pack)
-        compliance.check_shape(ctx.vault, manifest)
+        # 形态按「库自己那版清单」判（运行时副本自带的 manifest）：新版要求、库里还没有的
+        # 目录属于 §15.3 的「清单差异」，要报 version_mismatch 提示先 upgrade，
+        # 不能被误报成「不合规库」。真正的缺分区仍由旧版清单兜住。
+        from lib import upgrade as upgrade_mod      # 延迟导入：upgrade 继承本模块的 Operation
+        shape_manifest = upgrade_mod.old_manifest_of(skillpack.runtime_copy(ctx.vault)) or manifest
+        compliance.check_shape(ctx.vault, shape_manifest)
         ctx.version_drift = compliance.check_version(ctx, ctx.vault, ctx.pack, manifest)
         ctx.skill_version = manifest["skill_version"]
         ctx.tools_pack = compliance.verify_runtime_copy(ctx.vault)
@@ -186,7 +191,12 @@ class PlanOperation(Operation):
 
     def preflight(self, ctx: Ctx) -> None:
         manifest = compliance.load_manifest(ctx.pack)
-        compliance.check_shape(ctx.vault, manifest)
+        # 形态按「库自己那版清单」判（运行时副本自带的 manifest）：新版要求、库里还没有的
+        # 目录属于 §15.3 的「清单差异」，要报 version_mismatch 提示先 upgrade，
+        # 不能被误报成「不合规库」。真正的缺分区仍由旧版清单兜住。
+        from lib import upgrade as upgrade_mod      # 延迟导入：upgrade 继承本模块的 Operation
+        shape_manifest = upgrade_mod.old_manifest_of(skillpack.runtime_copy(ctx.vault)) or manifest
+        compliance.check_shape(ctx.vault, shape_manifest)
         ctx.version_drift = compliance.check_version(ctx, ctx.vault, ctx.pack, manifest)
         ctx.skill_version = manifest["skill_version"]
         ctx.tools_pack = compliance.verify_runtime_copy(ctx.vault)

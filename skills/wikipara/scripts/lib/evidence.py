@@ -97,18 +97,40 @@ def append_log(ctx, entry: str) -> bool:
 
 
 def commit_root(ctx, message: str, written: "list[str]") -> None:
-    """T9：只 add 本次写过的显式路径（O7/R15），固定身份提交。"""
+    """T9：只 add 本次写过的显式路径（O7/R15），固定身份提交。
+
+    「无变化可提交」不算失败：`upgrade --check` 对同一状态第二次生成的影响清单字节完全相同
+    （impact_hash 稳定的直接后果），证据已在库里，重复运行不该报错。
+    """
     rel = sorted({str(Path(p).relative_to(Path(ctx.er))) for p in written})
     if not rel:
         return
     _git(ctx.er, "add", "--", *rel)
-    _git(ctx.er, "commit", "-qm", message)
+    proc = _git(ctx.er, "commit", "-qm", message, check=False)
+    if proc.returncode != 0 and "nothing to commit" not in (proc.stdout + proc.stderr):
+        raise Failed("evidence_git_failed",
+                     f"git commit: {(proc.stderr or proc.stdout).strip()}")
 
 
 # ---------------------------------------------------------------- 记录
 
-def record_path(ctx) -> Path:
-    return Path(ctx.er) / ctx.vid / str(ctx.head_before) / f"{ctx.run_id}.json"
+def record_path(ctx, kind: "str | None" = None) -> Path:
+    """记录寻址的唯一入口（规格 §6 / §15.6）。
+
+    kind=upgrade 时文件名必须是 `upgrade-<run_id>.json`——`verify` / `rollback` 的
+    两类扫描与挂起计次的排除都依赖这个命名（S7 授权改动）。
+    """
+    if kind is None:
+        kind = getattr(ctx, "record_kind", None)
+    if kind is None:
+        kind = (getattr(ctx, "record", None) or {}).get("kind")
+    prefix = "upgrade-" if kind == "upgrade" else ""
+    return Path(ctx.er) / ctx.vid / str(ctx.head_before) / f"{prefix}{ctx.run_id}.json"
+
+
+def impact_path(ctx, impact_hash: str) -> Path:
+    """升级影响清单落位（规格 §15.4）：<ER>/<vid>/<head_before>/upgrade-impact-<hash>.json"""
+    return Path(ctx.er) / ctx.vid / str(ctx.head_before) / f"upgrade-impact-{impact_hash}.json"
 
 
 def new_record(ctx, kind: str = "apply", base: dict | None = None) -> dict:
@@ -153,7 +175,7 @@ def new_record(ctx, kind: str = "apply", base: dict | None = None) -> dict:
 
 def write_record(ctx, record: dict) -> Path:
     """原子替换同一份记录文件（始终恰好一份）。"""
-    p = record_path(ctx)
+    p = record_path(ctx, (record or {}).get("kind"))
     record["evidence_surface"]["record_path"] = str(Path(p).resolve())
     record["recorded_at"] = clock.iso_utc(clock.now_utc())
     jsonio.write_json(p, record)
