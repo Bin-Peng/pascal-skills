@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,7 +58,9 @@ def build(*, with_snapshot: bool = True, install: bool = True,
 
 
 def cleanup(w: Path) -> None:
-    shutil.rmtree(w.parent, ignore_errors=True)
+    """S6 起运行时副本是 444/555，必须先解锁再删（rmtree 对只读目录会失败）。"""
+    from lib import skillpack
+    skillpack.rmtree_writable(w.parent)
 
 
 def snapshot(root: Path) -> dict:

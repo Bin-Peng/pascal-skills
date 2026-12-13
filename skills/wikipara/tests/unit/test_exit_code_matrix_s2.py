@@ -105,12 +105,18 @@ class PlanRefusals(unittest.TestCase):
 
     def test_missing_runtime_copy(self):
         import shutil
-        shutil.rmtree(self.w / ".agents")
+        from lib import skillpack
+        copy = skillpack.runtime_copy(self.w)
+        skillpack.chmod_writable(copy)          # S6：副本是 444/555，删之前先解锁
+        shutil.rmtree(copy)
+        shutil.rmtree(self.w / ".agents", ignore_errors=True)
         r = self.assert_refused_zero_write()
         self.assertIn("runtime_copy_missing", r.stderr)
 
     def test_tampered_runtime_copy(self):
-        target = self.w / ".agents" / "skills" / "wikipara" / "scripts" / "lint_content.py"
+        from lib import skillpack
+        skillpack.chmod_writable(skillpack.runtime_copy(self.w))   # 只读副本要先解锁才改得动
+        target = skillpack.runtime_copy(self.w) / "scripts" / "lint_content.py"
         target.write_text(target.read_text(encoding="utf-8") + "\n# tampered\n",
                           encoding="utf-8")
         r = self.assert_refused_zero_write()

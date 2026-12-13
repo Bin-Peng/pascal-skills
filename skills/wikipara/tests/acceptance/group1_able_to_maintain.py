@@ -27,10 +27,15 @@ PACK = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PACK / "scripts"))
 sys.path.insert(0, str(PACK / "tests" / "unit"))
 
-from lib import paths as paths_mod, schema  # noqa: E402
+from lib import paths as paths_mod, schema, skillpack  # noqa: E402
 
 FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures")) / "group1"
 FAILURES: "list[str]" = []
+
+
+def purge(root: Path) -> None:
+    """fixture 里有只读运行时副本（S6），必须先解锁再删。"""
+    skillpack.rmtree_writable(root)
 
 
 def check(label: str, ok: bool, detail: str = "") -> None:
@@ -63,7 +68,7 @@ def snapshot(root: Path) -> "dict[str, tuple[int, str]]":
 
 def main() -> int:
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     FIX.mkdir(parents=True, exist_ok=True)
     w = FIX / "W"
     er = FIX / "ER"
@@ -198,7 +203,7 @@ def main() -> int:
           rec["vault_id"] == hashlib.sha256(str(w.resolve()).encode()).hexdigest()[:12])
 
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     return finish()
 
 

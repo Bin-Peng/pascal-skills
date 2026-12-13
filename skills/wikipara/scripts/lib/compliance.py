@@ -151,23 +151,15 @@ def check_version(ctx, vault: Path, pack: Path, manifest: dict) -> bool:
 
 
 def verify_runtime_copy(vault: Path) -> Path:
-    """运行时副本必须存在且与其自带锁一致（B-7：只有 plan/apply 走这里）。"""
-    copy = Path(vault) / RUNTIME_COPY
+    """运行时副本必须存在且与其自带锁一致（B-7：只有 plan/apply 走这里）。
+
+    S6：三重校验的唯一实现已收进 `skillpack.verify_lock(mode="runtime")`，
+    本函数只负责把它翻译成 Refused(2)——不留两份校验逻辑。
+    """
+    copy = skillpack.runtime_copy(vault)
     if not copy.is_dir():
         raise Refused("runtime_copy_missing", f"未安装运行时副本：{copy}（先执行 install）")
-    lock_path = copy / "skills-lock.json"
-    if not lock_path.is_file():
-        raise Refused("runtime_copy_lock_missing", f"运行时副本缺 skills-lock.json：{copy}")
-    try:
-        lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise Refused("runtime_copy_lock_unparsable", f"副本锁 JSON 非法：{exc}")
-    files = skillpack.locked_file_set(copy)
-    if sorted(lock.get("files", {})) != sorted(files):
-        raise Refused("lock_mismatch", "运行时副本锁文件集与覆盖集不一致（B1）")
-    for rel in files:
-        if lock["files"][rel] != skillpack.file_sha256(copy / rel):
-            raise Refused("lock_mismatch", f"运行时副本内容被改动：{rel}")
-    if lock.get("pack_digest") != skillpack.pack_digest(copy):
-        raise Refused("lock_mismatch", "运行时副本 pack_digest 与锁不一致")
+    result = skillpack.verify_lock(copy, mode="runtime")
+    if not result.ok:
+        raise Refused("lock_mismatch", "; ".join(result["problems"]))
     return copy

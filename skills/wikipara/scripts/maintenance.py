@@ -233,7 +233,9 @@ def main(argv=None) -> int:
             f"{args.cmd}: S0 只交付命令面与 ① 参数校验；"
             f"GATE ②–⑦ 与执行体按派工单在 S2–S8 落库（零写入边界见文件头）")
     except WikiparaError as e:
-        print(f"refused[{e.code.name}]: {e}", file=sys.stderr)
+        tag = {ExitCode.REFUSED: "refused", ExitCode.SUSPENDED: "suspended",
+               ExitCode.ABORTED: "aborted", ExitCode.FAILED: "failed"}.get(e.code, "error")
+        print(f"{tag}[{e.code.name}]: {e}", file=sys.stderr)
         return int(e.code)
     except NotImplementedError as e:
         print(f"not-implemented: {e}", file=sys.stderr)

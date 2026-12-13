@@ -22,13 +22,18 @@ from pathlib import Path
 PACK = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PACK / "scripts"))
 
-from lib import evidence, jsonio, paths as paths_mod  # noqa: E402
+from lib import evidence, jsonio, paths as paths_mod, skillpack  # noqa: E402
 
 FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures")) / "dod4"
 W = FIX / "W"
 ER = FIX / "ER"
 MAINT = str(PACK / "scripts" / "maintenance.py")
 FAILURES: "list[str]" = []
+
+
+def purge(root: Path) -> None:
+    """fixture 里有只读运行时副本（S6），必须先解锁再删。"""
+    skillpack.rmtree_writable(root)
 
 
 def check(label: str, ok: bool, detail: str = "") -> bool:
@@ -90,7 +95,7 @@ def prepare() -> None:
 
 def main() -> int:
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     FIX.mkdir(parents=True, exist_ok=True)
     prepare()
 
@@ -221,7 +226,7 @@ def main() -> int:
           not list(ER.rglob("install-*.json")))
 
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     return finish()
 
 

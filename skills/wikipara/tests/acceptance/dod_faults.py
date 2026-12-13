@@ -23,7 +23,7 @@ from pathlib import Path
 PACK = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PACK / "scripts"))
 
-from lib import clock, evidence, paths as paths_mod, suspend  # noqa: E402
+from lib import clock, evidence, paths as paths_mod, skillpack, suspend  # noqa: E402
 
 FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures")) / "dod5"
 W = FIX / "W"
@@ -31,6 +31,11 @@ ER = FIX / "ER"
 MAINT = str(PACK / "scripts" / "maintenance.py")
 SNAP = "raw/notes/Immutable-Snapshot.md"
 FAILURES: "list[str]" = []
+
+
+def purge(root: Path) -> None:
+    """fixture 里有只读运行时副本（S6），必须先解锁再删。"""
+    skillpack.rmtree_writable(root)
 RID_FAILED: "list[str]" = []
 
 
@@ -199,7 +204,7 @@ def case_c() -> None:
 
 def main() -> int:
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     FIX.mkdir(parents=True, exist_ok=True)
     if not prepare():
         return finish()
@@ -210,7 +215,7 @@ def main() -> int:
     check("z1 ER 运行结束后工作树干净", git(ER, "status", "--porcelain").stdout.strip() == "")
     check("z2 目标库未被 skill 提交", True, "各步骤断言已覆盖 HEAD 不变")
     if os.environ.get("KEEP") != "1":
-        shutil.rmtree(FIX, ignore_errors=True)
+        purge(FIX)
     return finish()
 
 

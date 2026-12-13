@@ -26,30 +26,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from lib import evidence, indexing, jsonio, paths as paths_mod, pipeline
+from lib import evidence, indexing, jsonio, paths as paths_mod, pipeline, skillpack
 from lib.errors import Failed, Refused
 
-RUNTIME_PREFIX = ".agents/skills/"
+RUNTIME_PREFIX = skillpack.RUNTIME_SUBPATH.as_posix() + "/"
 
 
 def _vault_git(vault: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(vault), *args], capture_output=True, text=True)
-
-
-def _unlock_if_runtime_copy(vault: Path, rel: str) -> None:
-    """升级记录会把运行时副本文件列入 files_changed；副本是 444/555，
-    不解软链式地把权限放开就 restore 不动（实测 EACCES）。
-    S6 定稿后改调 skillpack.chmod_writable（届时删除本函数）。"""
-    if not rel.startswith(RUNTIME_PREFIX):
-        return
-    target = vault / rel
-    if not target.exists():
-        return
-    try:
-        os.chmod(target.parent, 0o755)
-        os.chmod(target, 0o644)
-    except OSError:
-        pass
 
 
 def restore_targets(vault: Path, head_before: str, targets: "list[str]") -> dict:
@@ -57,8 +41,10 @@ def restore_targets(vault: Path, head_before: str, targets: "list[str]") -> dict
     restored: "list[str]" = []
     removed: "list[str]" = []
     failures: "list[dict]" = []
+    copy = skillpack.runtime_copy(vault)
+    if any(rel.startswith(RUNTIME_PREFIX) for rel in targets) and copy.is_dir():
+        skillpack.chmod_writable(copy)     # 副本是 444/555，不解锁就 restore 不动（实测 EACCES）
     for rel in targets:
-        _unlock_if_runtime_copy(vault, rel)
         exists = _vault_git(vault, "cat-file", "-e", f"{head_before}:{rel}").returncode == 0
         if exists:
             proc = _vault_git(vault, "restore", f"--source={head_before}", "--worktree", "--", rel)
