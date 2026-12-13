@@ -79,6 +79,10 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 离线测试 7 项全部通过（`python3 -m unittest discover -s tests`）。
 
+**本次报告**：`artifacts/acceptance-20261214-003729-20261214-003705-eb5607.json` / `.md`（服务健康窗口 2026-12-13T17:37Z 生成）。该报告生成时 `correction` 与语义 sidecar 检查还未拆分，所以报告里 `correction` 显示 DEGRADED；当前代码已拆成两项，同一证据会显示 `correction` PASS、`correction_semantics` DEGRADED，复跑后以新报告为准。
+
+**服务现状**：19345 服务于 2026-12-13T17:38Z 进入 `Shutting down`，之后没有监听进程；2026-12-13T17:42Z 复检仍不可达。因此清理探针命名空间这一步尚未完成，恢复后需复跑一次 `live` 与 `cleanup --all`。
+
 ## 本次运行发现
 
 1. **`add_resource` 的目标要落到文件资源根。** 传目录 URI（`.../<run-id>`）只会生成目录级 L0/L1，文件本身不会被检索命中；传 `.../<run-id>/<filename>` 才会形成“资源根目录 + 文件”的结构，文件 L2 可检索。验收脚本已按后者实现。
@@ -92,7 +96,7 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 - 每次运行写 `artifacts/acceptance-<时间>-<run-id>.json` 和 `.md`（已 gitignore），含逐项证据、任务队列状态、URI、分数、耗时。
 - 默认运行结束删除当次 run 作用域；`--keep` 保留。`cleanup --all` 只删 `viking://resources/ov-pilot-pascal-skills/` 下的子目录，不碰其他命名空间。
-- 本次留下的探针命名空间（`pilot-accept-probe*`、`probe-*`）也是合成数据，服务恢复后应一并清理；`pilot-synthetic` 属于并行部署方，未触碰。
+- 本次留下的探针命名空间（`pilot-accept-probe*`、`ov-pilot-pascal-skills/probe-correct`）也是合成数据；服务恢复后应清理。`pilot-synthetic` 属于并行部署方，未触碰。
 
 ## 后续（不在本次范围）
 
