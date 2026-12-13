@@ -181,6 +181,7 @@ def execute(ctx, base) -> int:
     try:
         kill.check(base.lint, ctx.tools_pack)
     except Aborted as exc:
+        evidence.announce_evidence_root(ctx, to_stderr=bool(ctx.as_json))   # D-11：exit 3 也输出
         rec["evidence_surface"]["indexes_rebuilt"] = []
         rec["applied"] = [{"action": "none", "target": "", "planned": [], "files_changed": []}]
         try:

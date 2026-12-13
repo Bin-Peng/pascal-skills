@@ -38,6 +38,11 @@
 | 同一库/同一证据根同时只允许一次维护运行；并发干净拒绝且不计入连续失败 | §8.4 | index-rules.md | tests/unit/test_run_lock.py |
 | 证据根变更/全新必须可见（`evidence_root_changed` / `evidence_root_fresh` 告警） | §8.4, §15 | index-rules.md | tests/unit/test_evidence_root_visibility.py |
 | 升级记录的 `indexes_rebuilt` 只含库内实际改写的 `index.md`（副本模板不计） | §7, §15.8 | index-rules.md | tests/unit/test_repair.py |
+| 已存在的非 git 证据根一律 2、绝不 init（B2 原文，无例外窗口） | §2, §6 | index-rules.md | tests/unit/test_run_lock.py |
+| 断链/循环符号链接不得让基线捕获失败（降级为 report-only finding） | §8.1, §5 | lint-categories.md | tests/unit/test_broken_links.py |
+| 目录符号链接不跟随、不索引（防越界写库外与绕过 secret 防护） | §3, §5 | index-rules.md | tests/unit/test_secret_symlink.py |
+| secret 防护的威胁模型与不防护范围（硬链接/挂载点/外部程序） | §5 | secret-handling.md | rules/COVERAGE.md |
+| 证据根状态三行输出在所有退出分支一致（含 exit 3） | §7, §8.4 | index-rules.md | tests/unit/test_evidence_root_visibility.py |
 
 ## 二、规格 §10.4 追溯矩阵 → 本片落点（§11.6 的行级展开）
 

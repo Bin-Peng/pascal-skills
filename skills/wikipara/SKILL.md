@@ -53,6 +53,9 @@ python3 <本包>/scripts/create_vault.py --vault <W>          # 建新库骨架�
 - 运行记录、维护日志、验收证据全在**库外**（`--evidence-root`，必须绝对路径）；
   库里不留 `runs/`、日志、验收报告、规则副本。
 - `raw/secret/` 只做路径枚举：不 open、不哈希、不复制，内容不进任何输出。
+- 符号链接：解析后落在 `raw/secret/**` 的一律跳过（文件与目录都算）；**目录符号链接不跟随、
+  不索引**（防越界写库外，也防绕过 secret 防护）；断链的 `*.md` 只报 `broken-link` 类 finding，
+  不会让 plan/apply/verify 停摆。
 - 不 commit 目标库（提交权归库所有者）；不改 `AGENTS.md` 以外的声明来源。
 - 零第三方依赖（Python 3.9+ 标准库）；不联网。
 

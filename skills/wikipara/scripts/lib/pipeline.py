@@ -88,10 +88,9 @@ def run(op: Operation, ctx: Ctx) -> int:
         if not op.creates_evidence_root:
             return op.execute(ctx, base)
         ctx.run_id = runid.allocate_run_id(lambda rid: _record_exists(ctx, rid))
-        er_is_repo = evidence.is_git_repo(Path(ctx.er))
+        evidence.ensure_root(ctx)                      # D-10：原子创建，绝不 adopt 非 git ER
         evidence.acquire_run_lock(ctx)                 # D-3：同一 ER/vid 互斥
         try:
-            evidence.ensure_root(ctx, adopt_empty=not er_is_repo)
             ctx.evidence_root_changed, ctx.previous_evidence_root = \
                 evidence.evidence_root_status(ctx, ctx.er, ctx.vid)
             ctx.evidence_root_fresh = evidence.evidence_root_fresh(ctx, ctx.er, ctx.vid)
@@ -187,7 +186,7 @@ class _ReadonlyPreflightMixin:
                               + "; ".join(state["dirty"][:5]))
             ctx.head_before = state["head"]
         if ctx.er is not None:
-            evidence.check_existing_root(ctx.er, ctx.vid)   # B2（D-3：容忍初始化窗口）
+            evidence.check_existing_root(ctx.er)        # B2（D-10：无例外窗口）
 
 
 class PlanOperation(Operation):

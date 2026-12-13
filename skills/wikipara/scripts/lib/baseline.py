@@ -154,9 +154,17 @@ def capture(vault: Path, tools_pack: Path, *, git: "dict | None" = None) -> Base
     tools_pack = Path(tools_pack)
     ui_run = run_tool(tools_pack, "update_indexes.py", vault, ["--check", "--json"])
     lint_run = run_tool(tools_pack, "lint_content.py", vault, ["--json"])
-    ui = parse_update_indexes(ui_run.stdout)
+    try:
+        ui = parse_update_indexes(ui_run.stdout)
+    except Refused as exc:
+        raise Refused(getattr(exc, "reason", "baseline_unparsable"),
+                      f"{exc}；stderr={ui_run.stderr.strip()[:400]!r}")   # 保留原始 stderr
     ui["exit_code"] = ui_run.exit_code          # 规格 §8.1：基线含退出码
-    lt = parse_lint(lint_run.stdout)
+    try:
+        lt = parse_lint(lint_run.stdout)
+    except Refused as exc:
+        raise Refused(getattr(exc, "reason", "baseline_unparsable"),
+                      f"{exc}；stderr={lint_run.stderr.strip()[:400]!r}")
     lt["exit_code"] = lint_run.exit_code
     base = Baseline(
         tools_pack=str(tools_pack.resolve()),

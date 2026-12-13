@@ -54,61 +54,103 @@ def is_git_repo(er: Path) -> bool:
     return proc.returncode == 0 and Path(proc.stdout.strip()).resolve() == er.resolve()
 
 
-def check_existing_root(er: Path, allow_in_progress_vid: "str | None" = None) -> None:
-    """③ preflight 用（B2）：目录一旦存在就必须是 git 仓库，否则 2、绝不 init。
+def check_existing_root(er: Path) -> None:
+    """③ preflight（B2 定案，逐字）：**只要 ER 已存在且不是 git 仓库 → 2、绝不 init**。
 
-    D-3 例外：并发下先拿到运行锁的进程会先建出 `<ER>/<vid>/` 再 `git init`；
-    这个短暂的「只有我家 vid 目录」的状态不算违规——是否真的并发由运行锁裁决，
-    这里只放行**只含 `<vid>/`（可含 `.run.lock`）** 的目录，其它一律照旧拒绝。
+    D-10 回归修正：此前为并发放宽过「只含 <vid>/ 的初始化窗口」，那违反 B2 原文。
+    现在没有例外——并发竞态改用「临时目录建好 git 仓再原子 rename」（见 ensure_root），
+    因此 ER 不可能以「半初始化」形态出现在这个检查面前。
     """
     er = Path(er)
     if not er.exists():
         return                                    # 不存在 → 允许 ⑤ 创建
-    if er.is_dir() and is_git_repo(er):
-        return
-    if er.is_dir() and allow_in_progress_vid:
+    if not er.is_dir() or not is_git_repo(er):
+        raise Refused("evidence_root_not_git",
+                      f"证据根已存在但不是 git 仓库：{er}（规格 §2/§6；绝不 git init）")
+
+
+INIT_LOCK_SUFFIX = ".init.lock"                   # 放在 ER **之外**（D-10）
+
+
+def _init_lock_path(er: Path) -> Path:
+    return Path(er).with_name(Path(er).name + INIT_LOCK_SUFFIX)
+
+
+def _acquire_init_lock(er: Path, *, stale_seconds: int = 120) -> Path:
+    import time
+    lock = _init_lock_path(er)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in (1, 2):
         try:
-            entries = list(er.iterdir())
-        except OSError:
-            entries = [None]
-        only_ours = bool(entries) and all(
-            p is not None and p.name == allow_in_progress_vid and p.is_dir() for p in entries)
-        if only_ours:
-            return                                # 我们的初始化窗口（只含 <vid>/），交由锁裁决
-    raise Refused("evidence_root_not_git",
-                  f"证据根已存在但不是 git 仓库：{er}（规格 §2/§6；绝不 git init）")
+            fd = os.open(str(lock), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(f"pid={os.getpid()}\nstarted_at={clock.iso_utc(clock.now_utc())}\n")
+            return lock
+        except FileExistsError:
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                age = stale_seconds + 1
+            if attempt == 1 and age > stale_seconds:
+                try:
+                    lock.unlink()
+                except OSError:
+                    pass
+                continue
+            raise Refused("evidence_root_init_busy",
+                          f"证据根正在被另一个进程创建：{er}（初始化锁 {lock}）")
 
 
-def ensure_root(ctx, *, adopt_empty: bool = False) -> Path:
-    """⑤ 仅当 ER 不存在时创建：mkdir -p + git init + 初始空提交。失败 → Failed(1)。
+def _release_init_lock(lock: Path) -> None:
+    try:
+        lock.unlink()
+    except OSError:
+        pass
 
-    `adopt_empty=True`：ER 在本次运行前刚被我们建出来（只含 `<vid>/` 与运行锁），
-    允许补做 `git init`——这是 D-3 加锁顺序（先建 `<vid>/` 放锁，再初始化 ER）的配套；
-    其它任何「已存在但不是 git 仓库」的情形仍按 B2 拒绝，绝不静默 init。
+
+def _git_repo_in_place(path: Path) -> None:
+    proc = subprocess.run(["git", "-C", str(path), "init", "-q"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise Failed("evidence_root_init_failed", proc.stderr.strip())
+    _git(path, "commit", "--allow-empty", "-qm", "init evidence root")
+
+
+def ensure_root(ctx) -> Path:
+    """⑤ 仅当 ER 不存在时创建（D-10：`git init` 在临时目录完成，再原子 rename）。
+
+    这样 ER 只会以两种形态出现：**不存在** 或 **已是 git 仓库**——B2 的
+    「已存在非 git → 2」就永远不需要开例外窗口，并发也不会看到半初始化的 ER。
     """
+    import shutil
     er = Path(ctx.er)
     if er.exists():
-        if adopt_empty and not is_git_repo(er):
-            try:
-                only_ours = all(p.name == ctx.vid or p.name.startswith(".")
-                                for p in er.iterdir())
-            except OSError:
-                only_ours = False
-            if not only_ours:
-                check_existing_root(er)
-        else:
+        check_existing_root(er)
+        return er
+    init_lock = _acquire_init_lock(er)
+    tmp = er.with_name(f"{er.name}.tmp-init-{os.getpid()}")
+    try:
+        if er.exists():                            # 别的进程刚建好
             check_existing_root(er)
             return er
-    try:
-        er.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(["git", "-C", str(er), "init", "-q"],
-                              capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise Failed("evidence_root_init_failed", proc.stderr.strip())
-        _git(er, "commit", "--allow-empty", "-qm", "init evidence root")
-    except OSError as exc:
-        raise Failed("evidence_root_init_failed", str(exc))
-    return er
+        try:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+            _git_repo_in_place(tmp)
+            os.rename(tmp, er)                     # 原子落位；目标已存在则抛错
+        except FileExistsError:
+            check_existing_root(er)                # 竞争失败：对方已建好且必须是 git 仓
+            return er
+        except OSError as exc:
+            if er.exists():
+                check_existing_root(er)            # rename 撞车：按 B2 验对方产物
+                return er
+            raise Failed("evidence_root_init_failed", str(exc))
+        return er
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        _release_init_lock(init_lock)
 
 
 def log_path(er: Path, vid: str) -> Path:

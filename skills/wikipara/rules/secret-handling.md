@@ -6,7 +6,7 @@ normative: MUST
 `raw/secret/` 存凭据。本包对它的能力边界是**结构性的**，不靠「记得别读」：
 
 1. **只允许**目录遍历与 `lstat`/`stat` 级元数据（路径、大小、mtime）。
-2. **禁止**：`open`、`read`、`sha256`、复制，或把任何内容写进候选、运行记录、日志、stdout。
+2. **禁止** `open`/`read`/`sha256`/复制，或把内容写进候选、记录、日志、stdout。
    实现上 `lint_content.walk_md()` 在遍历阶段就把 `raw/secret` 整棵排除，
    `read_text()` 是 lint 侧唯一读入口（单测用 mock 断言它从未被 secret 路径调用）；
    候选枚举只用 `os.scandir` + `is_file(follow_symlinks=False)`，符号链接不跟随、不打开。
@@ -25,12 +25,23 @@ normative: MUST
 
 每个常规文件（含 `index.md`）产出一条**仅登记型**（advisory）候选：
 
-```json
-{"type": "secret-path", "target": "raw/secret/<name>",
- "detail": "路径级仅登记型待批，未读取内容"}
-```
+`{"type": "secret-path", "target": "raw/secret/<name>", "detail": "路径级仅登记型待批，未读取内容"}`
 
 `scope` 恒为 `whole-vault`：**不受 `--path` 收窄**，永远全库评估。
+
+## 威胁模型（D-12：写清防护边界，别把它当沙箱）
+
+- **防护范围（本包负责）**：路径级排除——`raw/secret/**` 不进入任何读取/索引/枚举内容
+  的路径；符号链接无论从库内哪个位置进入，只要解析后落在 `raw/secret/**` 就拒绝
+  （遍历层 + 读入口层双闸）。
+- **不防护（明确不承诺）**：① **硬链接**（同一 inode 两个路径，路径级判断无法区分）；
+  ② **挂载点 / bind mount / 目录联接**；③ **外部程序**直接读 `raw/secret`（编辑器、
+  同步盘、备份、CI）——本包不控制它们，也不声称能加密凭据。
+- **可执行自检（建议库所有者定期跑）**：用 inode 比对找硬链接，用 readlink 找指向 secret
+  的链接：`find <W>/raw/notes <W>/raw/projects -type f -exec ls -i {} \;` 与
+  `find <W>/raw/secret -type f -exec ls -i {} \;` 取交集；后者非空即删链接并轮换凭据；
+  `find <W> -type l -exec readlink -f {} \; | grep /raw/secret/` 有输出就删链接；
+  `findmnt -R <W>/raw` 出现非预期挂载则先卸载再维护。
 
 ## 三条不变式（MUST）
 

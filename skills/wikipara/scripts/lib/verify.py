@@ -163,7 +163,7 @@ class VerifyOperation(pipeline.Operation):
             raise Refused("missing_evidence_root", "verify 必须带 --evidence-root（规格 §6）")
         if not Path(ctx.er).is_dir():
             raise Refused("evidence_root_missing", f"证据根不存在：{ctx.er}")
-        evidence.check_existing_root(ctx.er, ctx.vid)              # 一旦存在必须是 git 仓库
+        evidence.check_existing_root(ctx.er)              # 一旦存在必须是 git 仓库
         if not Path(ctx.tools_pack).is_dir():
             raise Refused("runtime_copy_missing", f"运行时副本不存在：{ctx.tools_pack}")
         ctx.head_before = None                            # verify 不改库，也不用回滚锚点

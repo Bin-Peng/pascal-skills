@@ -31,8 +31,11 @@ normative: MUST（标 SHOULD 的是风格建议，不进门禁）
 - 链接一律用 `<...>` 包裹并做 URL 转义（`quote()`），空格与中文都不破链。
 - `raw/inbox/` 整棵不索引（临时暂存区）；`raw/inbox/Unsorted` 只索引集合根，
   其下导入的整包（报告站、解包目录）不逐层建索引。
-- 空目录也要有 index（内容为 `- 暂无条目。`），但**不要**为隐藏目录
-  （`.` 开头）、`__pycache__`、`.DS_Store` 生成任何索引。
+- 空目录也要有 index（`- 暂无条目。`），但隐藏目录（`.` 开头）、`__pycache__`、`.DS_Store` 不生成。
+- **目录符号链接一律不跟随、不索引**（D-14）：① 跟随会把索引写到库外（旧实现踩过越界写
+  `index.md`）；② 沿链接进 `raw/secret` 等于绕过 secret 防护。条目里也不列这类链接
+  （`dirlink/index.md` 会把读者引偏）；文件级链接解析后落在 `raw/secret/**` 的同样跳过
+  （威胁模型见 `secret-handling.md`）。
 
 ## 副本与锁的口径（S6/S8 收口，从 `rules/README.md` 迁来）
 
@@ -64,13 +67,10 @@ normative: MUST（标 SHOULD 的是风格建议，不进门禁）
 
 ## 运维口径（规格 §8.3 + §6.2 的直接后果，不是 bug）
 
-回滚只删文件、不递归删目录。所以：一次成功的升级若新建了目录，回滚会清掉它里面的
-`index.md`，但**空目录会留下**（影响清单的 `cleanup_hint` 就是给这条用的）；
-收尾重建索引时会按现存内容重新派生 `index.md`，这是设计行为，判据是
-「`--check` 相对基线不新增 missing/stale」，不是「目录消失」。
-另：如果库所有者从未把 `.agents/skills/wikipara/` 提交进自己的 git，
-那么回滚升级记录里的副本文件时（`head_before` 里不存在）会走删除分支，
-等价于卸载副本——之后用 `install` 或 `upgrade --repair` 重装即可。
+回滚只删文件、不递归删目录：升级新建的目录在回滚后会留下空目录（`cleanup_hint`
+就是给这条用的），收尾重建又会按现存内容派生 `index.md`——判据是「`--check` 相对基线
+不新增 missing/stale」，不是「目录消失」。若库所有者从未提交 `.agents/skills/wikipara/`，
+回滚升级记录里的副本文件会走删除分支（等价卸载），之后 `install` 或 `upgrade --repair` 重装。
 
 
 spec_refs: 规格 §3、§5、§7、§4.1–§4.2、§15.6；技术方案 §6.2、§7.3、§9.2、§11.1

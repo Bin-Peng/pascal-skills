@@ -52,6 +52,7 @@ CATEGORY_REGISTRY = {
     "long":              {"label": "long",              "default_sev": "WARN"},
     "inbox":             {"label": "inbox",             "default_sev": "WARN"},
     "contested":         {"label": "contested",         "default_sev": "INFO"},
+    "broken-link":       {"label": "broken-link",       "default_sev": "WARN"},
     "orphans":           {"label": "orphans",           "default_sev": "INFO"},
 }
 
@@ -156,14 +157,28 @@ def lint(vault: Path, *, roots: "tuple[str, ...]", strict: bool = False,
          only: "str | None" = None) -> "list[dict]":
     """返回 findings 列表（severity/category/path/message）。纯只读。"""
     vault = Path(vault)
-    files = walk_md(vault)
-    texts = {p: read_text(p) for p in files}
+    all_files = walk_md(vault)
+    texts: "dict[Path, str]" = {}
+    unreadable: "dict[Path, OSError]" = {}
+    for p in all_files:
+        try:
+            texts[p] = read_text(p)
+        except OSError as exc:
+            # D-9：断链/循环/无权限的符号链接不得让整次 lint 崩掉（否则 plan/apply/verify
+            # 全部退化成 baseline_unparsable，库彻底无法维护）。降级为 report-only finding。
+            unreadable[p] = exc
+    files = [p for p in all_files if p in texts]
     findings: "list[dict]" = []
 
     def add(sev: str, cat: str, path, msg: str) -> None:
         assert cat in CATEGORY_REGISTRY, f"未注册类别：{cat}"
         findings.append({"severity": sev, "category": cat,
                          "path": rel(vault, path) if path else "", "message": msg})
+
+    if only in (None, "broken-link"):
+        for p, exc in sorted(unreadable.items()):
+            add("WARN", "broken-link", p,
+                f"无法读取（断链 / 循环链接 / 权限）：{type(exc).__name__}")
 
     def on(cat: str) -> bool:
         return only is None or cat == only
@@ -300,7 +315,11 @@ def lint(vault: Path, *, roots: "tuple[str, ...]", strict: bool = False,
         if inbox.exists():
             cutoff = time.time() - INBOX_DAYS * 86400
             for p in sorted(inbox.rglob("*.md")):
-                if p.stat().st_mtime < cutoff:
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue                      # D-9：断链/不可 stat 的项跳过
+                if mtime < cutoff:
                     add("WARN", "inbox", p, f"滞留超过 {INBOX_DAYS} 天")
 
     # 8 contested / stale / low-confidence（知识页）

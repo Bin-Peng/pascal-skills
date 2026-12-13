@@ -43,12 +43,13 @@ class Concurrency(unittest.TestCase):
             out, err = p.communicate(timeout=120)
             results.append((p.returncode, out, err))
         codes = [rc for rc, _, _ in results]
-        busy = [e for rc, _, e in results if rc == 2 and "vault_busy" in e]
+        clean_reasons = ("vault_busy", "evidence_root_init_busy")
+        busy = [e for rc, _, e in results if rc == 2 and any(k in e for k in clean_reasons)]
         self.assertTrue(all(rc in (0, 2) for rc in codes), codes)
         self.assertTrue(any(rc == 0 for rc in codes) or busy, codes)
         for rc, out, err in results:
             if rc == 2:
-                self.assertIn("vault_busy", err, err[:200])
+                self.assertTrue(any(k in err for k in clean_reasons), err[:200])
                 self.assertEqual(out.strip(), "", "拒绝分支不得输出记录/JSON")
 
         vid = paths_mod.vault_id(self.w)
@@ -69,6 +70,7 @@ class Concurrency(unittest.TestCase):
 
     def test_stale_lock_from_dead_process_is_reclaimed(self):
         vid = paths_mod.vault_id(self.w)
+        V.init_er(self.er)                       # D-10：ER 必须是 git 仓
         lock = evidence.run_lock_path(self.er, vid)
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({"pid": 999999, "run_id": "x",
@@ -80,6 +82,7 @@ class Concurrency(unittest.TestCase):
 
     def test_live_lock_refuses_cleanly(self):
         vid = paths_mod.vault_id(self.w)
+        V.init_er(self.er)                       # D-10：ER 必须是 git 仓
         lock = evidence.run_lock_path(self.er, vid)
         lock.parent.mkdir(parents=True, exist_ok=True)
         from lib import clock
@@ -102,6 +105,62 @@ class Concurrency(unittest.TestCase):
         in_vault = [p for p in self.w.rglob(".run.lock")]
         self.assertEqual(in_vault, [], "锁不得放进被维护库（库内零过程产物）")
         self.assertIn(".run.lock", str(evidence.run_lock_path(self.er, "x")))
+
+
+class ExistingNonGitRootIsRefused(unittest.TestCase):
+    """D-10（B2 回归）：ER 已存在且不是 git 仓库 → 4 个命令均 2、绝不 init。
+
+    覆盖「顶层只有 <vid>/」这一最容易放水的形态。
+    """
+
+    def setUp(self):
+        self.w = V.build()
+        (self.w / "raw" / "notes" / "X.md").write_text("# x\n", encoding="utf-8")
+        V.git(self.w, "add", "-A")
+        V.git(self.w, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "page")
+        self.er = self.w.parent / "ER"
+        self.vid = paths_mod.vault_id(self.w)
+        (self.er / self.vid).mkdir(parents=True)          # 只有 <vid>/，没有 .git
+
+    def tearDown(self):
+        skillpack.rmtree_writable(self.w)
+
+    def _run(self, cmd, *extra):
+        return V.run([str(PACK / "scripts" / "maintenance.py"), cmd, "--vault", str(self.w),
+                      "--evidence-root", str(self.er), *extra])
+
+    def test_all_commands_refuse_and_never_init(self):
+        rid = "20251213-120000-aa00"
+        cases = [
+            ("plan", ("--json",)),
+            ("apply", ()),
+            ("verify", ("--run", rid)),
+            ("rollback", ("--run", rid)),
+        ]
+        for cmd, extra in cases:
+            with self.subTest(cmd=cmd):
+                r = self._run(cmd, *extra)
+                self.assertEqual(r.returncode, 2, f"{cmd}: {r.stderr}")
+                self.assertIn("evidence_root_not_git", r.stderr)
+                self.assertFalse((self.er / ".git").exists(), "B2：绝不 git init")
+        self.assertFalse([p for p in self.er.rglob("*") if p.name == ".run.lock"])
+
+    def test_empty_root_also_refused(self):
+        empty = self.w.parent / "ER-empty"
+        empty.mkdir()
+        r = V.run([str(PACK / "scripts" / "maintenance.py"), "apply", "--vault", str(self.w),
+                   "--evidence-root", str(empty)])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse((empty / ".git").exists())
+
+    def test_root_with_other_files_refused(self):
+        other = self.w.parent / "ER-other"
+        other.mkdir()
+        (other / "scratch.txt").write_text("x\n", encoding="utf-8")
+        r = V.run([str(PACK / "scripts" / "maintenance.py"), "apply", "--vault", str(self.w),
+                   "--evidence-root", str(other)])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertFalse((other / ".git").exists())
 
 
 if __name__ == "__main__":

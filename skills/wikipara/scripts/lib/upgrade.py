@@ -580,6 +580,8 @@ def _upgrade_report(ctx, rec_path: Path) -> dict:
 
 def _abort_with_record(ctx, base, hits) -> int:
     note = "kill condition: " + ", ".join(sorted({f.get("path", "") for f in hits}))
+    from lib import evidence as _ev
+    _ev.announce_evidence_root(ctx, to_stderr=bool(getattr(ctx, "as_json", False)))  # D-11
     ctx.record_kind = "upgrade"
     ctx.record = evidence.new_record(ctx, "upgrade", base.as_record())
     ctx.record["evidence_surface"]["indexes_rebuilt"] = []
