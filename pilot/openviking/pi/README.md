@@ -67,7 +67,7 @@ OV_PILOT_ENABLED=1 python3 pi/seed_recall.py --cleanup
 | `no-rule` | MCP，无项目规则 + 相关问题 | 仍主动调用 `search` → `find` → `read`，答案 `23 minutes`；3.67s | 说明不是规则独有触发，也不是 harness 注入 |
 | `unrelated` | MCP + 项目规则 + 无关问题（17×23） | 0 次 OpenViking 调用，直接答 `391`；1.01s | 规则只绑定 Lumen Archive 事实 |
 | `disabled` | 无 MCP、无规则、无工具 | 0 次调用；回答“没有信息”，拒绝编造；1.56s | 默认关闭的基线 |
-| `unreachable` | MCP URL 指向关闭端口 + 项目规则 | 0 次成功调用，3.55s 内回答“无法验证”，不猜测 | 不挂起 |
+| `unreachable` | 实际停止 19345/19346 后 + 项目规则 | 0 次成功调用，4.82s 内回答“无法验证”，不猜测；随后 start.sh 恢复 | 真实服务停机，不是端口模拟 |
 
 答案原文（`enabled`）：
 
@@ -100,5 +100,5 @@ Source: `viking://resources/ov-pilot-pascal-skills/pi-recall/project-facts.md/pr
 
 - 验证的是隔离配置下的试点路径，不是默认 Pi 用户配置；要让真实默认新会话自动召回，仍需显式把 `openviking` 加入 Pi 的用户级或项目级 `mcp.json` 并评审规则。
 - `--no-session` 保证每次都是新会话，但不保留 Pi 会话文件；证据以 JSONL/artifacts 为准。
-- `unreachable` 用关闭端口 `19349` 模拟，不停止正在运行的试点；不是对整个 19345 进程的停机演练。
+- `unreachable` 用例实际执行了 `~/openviking-pilot/stop.sh` 停掉 19345/19346，Pi 回合结束后再用 `start.sh` 恢复；不是仅关闭一个未使用端口。
 - 本轮未启用写入/记忆捕获，也未做分组共享。

@@ -49,8 +49,9 @@
 | 2026-12-13T17:57:10Z | 复检 `/health`、`/ready` 仍 ok。 |
 | 2026-12-13T18:04Z | 复检发现 17:58Z 后进程已退出，19345/19346 无监听；再次执行 `start.sh`。 |
 | 2026-12-13T18:04:41Z | 重启独立 Ollama（pid 62215）与 OpenViking（pid 62235）；`/health` 200，`/ready` 全 ok。 |
-| 2026-12-13T18:12Z | Pi 主动召回 5 个用例（enabled/no-rule/unrelated/disabled/unreachable）全部通过。 |
-| 2026-12-13T18:09Z | 复检 `/health` 仍 ok。 |
+| 2026-12-13T18:12:03Z | Pi 主动召回 5 个用例（enabled/no-rule/unrelated/disabled/unreachable）全部通过。 |
+| 2026-12-13T18:12:47Z | 为不可达对照执行 `stop.sh` 停掉 19345/19346，Pi 回合在无工具下拒绝猜测；随后 `start.sh` 恢复。 |
+| 2026-12-13T18:13Z | 恢复后复检 `/health` 200；新 pid 63810（OpenViking）/63790（Ollama）。 |
 
 服务**当前保持运行**（pid 62235 / 62215），方便后续复验；停止用 `~/openviking-pilot/stop.sh`。该试点无守护进程，机器重启后需手动 `start.sh`；前一轮 nohup 进程在 17:58Z 后退出，说明它仍可能随外部生命周期结束。
 
@@ -117,7 +118,7 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 - 隔离入口在 `pi/`：私有 agent dir（只含 minimal `models.json`/`settings.json`/`mcp.json`）、临时 cwd、项目 `AGENTS.md` 规则；默认不带 `--case` 即退出 3，不跑模型、不连服务。
 - MCP 只暴露 7 个只读工具（`find/search/read/list/tree/grep/glob`），`write/edit/remember/forget/add_resource` 等在 `toolExposure` 中为 `hidden`；runner 的 `--tools` 白名单同时只列这 7 个。
-- 真实 `group/coding` 回合（2026-12-13T18:12Z）：相关问题上，模型在最终回答前调用 `mcp__openviking__find` → `mcp__openviking__read`，答案使用更正后的 **23 minutes**，并引用 canonical URI；无关问题 0 次调用，禁用基线 0 次调用且拒绝编造，MCP 关闭端口 3.55s 内回答“无法验证”。
+- 真实 `group/coding` 回合（2026-12-13T18:12Z）：相关问题上，模型在最终回答前调用 `mcp__openviking__find` → `mcp__openviking__read`，答案使用更正后的 **23 minutes**，并引用 canonical URI；无关问题 0 次调用，禁用基线 0 次调用且拒绝编造，实际停机后 4.82s 内回答“无法验证”。
 - **不是 harness 自动注入**：首个工具调用前的 JSONL 前缀没有事实值；去掉项目规则（`no-rule`）后模型仍会自行调用 `search/find/read`，说明是 harness 暴露工具 + 模型主动调用，项目规则用于稳定约束“先检索、再引用”。
 - **自动捕获未验证/未观察到**：只读回合前后 OpenViking 任务列表无新增、`total_memories` 不变（12），没有 `session_commit`/`remember`。
 - **默认 Pi 仍是关闭的**：`~/.pi/agent/mcp.json` 只有 `magpie-settings`、`exa`；本项目没有 `.pi/mcp.json`，`~/.pi/agent/skills/` 为空。要改变真实默认新会话，需另行显式配置并评审，而不是本次试点自动生效。
