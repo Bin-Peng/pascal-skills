@@ -35,6 +35,8 @@ if __package__ in (None, ""):
 from lib import paths  # noqa: E402
 from lib.errors import ExitCode, Refused, WikiparaError  # noqa: E402
 
+PACK = Path(__file__).resolve().parents[1]
+
 INTENTS = ("edit", "delete", "move", "archive")
 NOT_IMPLEMENTED = 70  # EX_SOFTWARE：S0 骨架未实现分支的显式出口（零写入）
 
@@ -168,6 +170,22 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         ctx = check_params(args, argv)  # ① 参数形态（S0 起可用）
+        if args.cmd == "plan":
+            if ctx["er"] is not None:
+                print("not-implemented: plan --evidence-root 的挂起判定在 S5 落库", file=sys.stderr)
+                return NOT_IMPLEMENTED
+            from lib import pipeline
+            op = pipeline.PlanOperation(output=getattr(args, "out", None),
+                                        as_json=args.json)
+            gate_ctx = pipeline.Ctx(
+                vault=ctx["vault"],
+                vid=paths.vault_id(ctx["vault"]),
+                pack=PACK,
+                tools_pack=ctx["vault"] / pipeline.RUNTIME_COPY,
+                argv=argv,
+                rel_paths=ctx["rel_paths"],
+            )
+            return pipeline.run(op, gate_ctx)
         if args.cmd == "install":
             # S1：install 最小版（复制覆盖集 + digest，不置只读；S6 定稿）
             from lib import install as install_mod
