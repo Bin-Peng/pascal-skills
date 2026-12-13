@@ -67,7 +67,7 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 | --- | --- | --- |
 | `preflight` | 健康、就绪、身份可读 | PASS，0.5.8 / dev |
 | `baseline` | run 作用域起于空 | PASS |
-| `ingest` | 默认 2 个样本（`--with-runbook` 加第 3 个）经 temp upload + `add_resource`，异步 task 完成，无队列错误 | PASS，20.2s |
+| `ingest` | 默认 2 个样本（`--with-runbook` 加第 3 个）经 temp upload + `add_resource`，异步 task 完成，无队列错误 | PASS，26.3s |
 | `retrieval` | **新进程**（无会话/无本地缓存）用 `/search/find` 命中项目事实 | PASS，score 0.84，fresh process 0.2s |
 | `provenance` | 命中 URI 回读内容与 fixture 规范化后完全一致 | PASS |
 | `duplicate_write` | 同一样本二次入库后仍只有 1 个 canonical 文件、1 个 canonical 命中 URI | PASS，2.2s |
@@ -79,9 +79,9 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 离线测试 7 项全部通过（`python3 -m unittest discover -s tests`）。
 
-**本次报告**：`artifacts/acceptance-20261214-003729-20261214-003705-eb5607.json` / `.md`（服务健康窗口 2026-12-13T17:37Z 生成）。该报告生成时 `correction` 与语义 sidecar 检查还未拆分，所以报告里 `correction` 显示 DEGRADED；当前代码已拆成两项，同一证据会显示 `correction` PASS、`correction_semantics` DEGRADED，复跑后以新报告为准。
+**最终报告**：`artifacts/acceptance-20261214-004506-20261214-004437-b41be5.json` / `.md`（2026-12-13T17:45Z，服务重启并恢复健康后复跑）。结果：9 项 PASS，`correction_semantics` 1 项 DEGRADED；报告里 `correction` 与 `correction_semantics` 已分开记录。
 
-**服务现状**：19345 服务于 2026-12-13T17:38Z 进入 `Shutting down`，之后没有监听进程；2026-12-13T17:42Z 复检仍不可达。因此清理探针命名空间这一步尚未完成，恢复后需复跑一次 `live` 与 `cleanup --all`。
+服务在 17:38Z 曾进入 `Shutting down`，17:44Z 恢复；停机窗口内的验收表现为 live 场景 SKIP、退化检查 PASS，不影响报告落盘。
 
 ## 本次运行发现
 
@@ -96,10 +96,10 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 - 每次运行写 `artifacts/acceptance-<时间>-<run-id>.json` 和 `.md`（已 gitignore），含逐项证据、任务队列状态、URI、分数、耗时。
 - 默认运行结束删除当次 run 作用域；`--keep` 保留。`cleanup --all` 只删 `viking://resources/ov-pilot-pascal-skills/` 下的子目录，不碰其他命名空间。
-- 本次留下的探针命名空间（`pilot-accept-probe*`、`ov-pilot-pascal-skills/probe-correct`）也是合成数据；服务恢复后应清理。`pilot-synthetic` 属于并行部署方，未触碰。
+- 本次手工探针命名空间（`pilot-accept-probe*`、`ov-pilot-pascal-skills/probe-correct`）已清理；`pilot-synthetic` 属于并行部署方，未触碰。
 
 ## 后续（不在本次范围）
 
-- 等并行部署稳定后复跑 `live`，确认 `correction_semantics` 是否能转 PASS。
+- 并行部署稳定后复跑 `live`，确认 `correction_semantics` 是否能转 PASS（需要 `semantic_and_vectors` 重新生成摘要）。
 - 若试点保留：按 `skill-management` 的判据决定它是项目 `.agents/skills/` 还是公共池 `general/`；不要把本目录直接复制成第二份真源。
 - 若要接入真实项目事实，先另行评审数据边界与脱敏，不要复用本目录的 fixture 通道。
