@@ -1,7 +1,7 @@
 {
   "skill": "wikipara",
   "version": "2.0.0",
-  "pack_digest": "a948444f07e3cb1219c4dc953a14724ef5817c3326b6e3397932f0c9b3469b3e",
+  "pack_digest": "0225a19d5f83c25fb300d0f76ae125e5c20924e12ed15818f04c100f4c336918",
   "files": {
     "SKILL.md": "5680e10fc7cb5572d1f7566bcb96ee57b5799fee5d497b9ef7ab8138c679d422",
     "default-manifest.json": "36ff741d100411de5b1a32202c29ce8aa0c31c99dede4cbdf2b5f62447f35bb1",
@@ -33,7 +33,7 @@
     "scripts/lib/schema.py": "1e12ecbd250cb0b6b398dd13a8762fd97d845e2ead36ec02b798555fb7cb1a75",
     "scripts/lib/skillpack.py": "fc4bf7dd6625519a4b31229142c270e1de5a87ff4b8691fdd9dbccbcdaf1cdd5",
     "scripts/lib/suspend.py": "06d47a1fced6c7f8334cbf0f6adbc41bbe07f6b43d62c440ad93f2dd99738aea",
-    "scripts/lib/upgrade.py": "28159ad84958d2eb36cff3922f86fe046a39720094dca5645832b79086d42718",
+    "scripts/lib/upgrade.py": "2dde631c8974567a5641352f779dcd0671536d6ffdb7866e2ec7f67fe4edf55e",
     "scripts/lib/verify.py": "d55a9f04600fa7a20b48e23b3232e116a2275433d139cf8005f3a069a893ac64",
     "scripts/lint_content.py": "c585cfdea73f167413d27b6f8e5fd81a39cdfddf8d8e13e4c8fe47dd804ca6ab",
     "scripts/maintenance.py": "f9f448e851988bc0a2462bd0e90fd5e9a81dc2e329db7c28fdbcc618ee3d9e5c",

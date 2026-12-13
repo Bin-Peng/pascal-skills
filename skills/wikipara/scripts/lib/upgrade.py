@@ -296,15 +296,21 @@ def execute_changes(ctx, impact: dict) -> dict:
     新建目录只记 `<dir>/` 一项——git 不跟踪空目录，删除动作由 cleanup_hint 提示人工处理
     （技术方案 §6.2 末条口径）。
     """
+    entry = ctx.record["applied"][0]
     created_dirs: "list[str]" = []
     for rel in impact["add_dirs"]:
         target = ctx.vault / rel
         if target.is_dir():
             continue
 
-        def _mkdir(t=target):
+        def _mkdir(t=target, r=rel):
             t.mkdir(parents=True, exist_ok=True)
+            entry["dirs_created"] = sorted({*entry.get("dirs_created", []), r})
+            evidence.write_record(ctx, ctx.record)
+        # 目录只进 dirs_created，不进 files_changed：规格 §6.2 明确回滚「只删文件、
+        # 不递归删目录」，把目录写成文件项会让 rollback 的 unlink 抛 IsADirectoryError。
         _journal_write(ctx, f"{rel}/", _mkdir)
+        entry["files_changed"] = [x for x in entry["files_changed"] if x != f"{rel}/"]
         created_dirs.append(rel)
     ui = indexing.check(ctx.vault)
     targets = sorted(set(ui.missing) | set(ui.stale) | set(impact["add_indexes"]))
@@ -318,7 +324,7 @@ def execute_changes(ctx, impact: dict) -> dict:
         _journal_write(ctx, rel, _write)
     rebuilt = list(targets)
     evidence.assert_no_secret_index(rebuilt)
-    ctx.record["applied"][0]["dirs_created"] = sorted(created_dirs)
+    entry["dirs_created"] = sorted({*entry.get("dirs_created", []), *created_dirs})
     return {"dirs_created": sorted(created_dirs), "indexes": rebuilt}
 
 
@@ -437,6 +443,12 @@ class UpgradeOperation(pipeline.Operation):
                 changes = {"dirs_created": [], "indexes": []}
             _write_declaration_safe(ctx, impact["to"])
             copied = skillpack.install_copy(Path(ctx.pack), copy)
+            # 技术方案 §6.2：升级记录的 files_changed 含副本文件——rollback 才能按
+            # 「head_before 有则 restore、无则 rm」处理换代；head_before 未提交过副本时，
+            # 回滚等价于删副本，下次由 install/--repair 重装（这条运维口径进验收报告）。
+            entry = ctx.record["applied"][0]
+            entry["files_changed"].extend(
+                sorted(f"{copy.relative_to(ctx.vault).as_posix()}/{rel}" for rel in copied))
             after = skillpack.pack_digest(copy)
             if after != skillpack.pack_digest(Path(ctx.pack)):
                 raise Failed("copy_digest_mismatch",

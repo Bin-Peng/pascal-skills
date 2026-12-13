@@ -234,6 +234,42 @@ def main() -> int:
     git(w, "add", "-A")
     git(w, "commit", "-qm", "owner commits upgrade")
 
+    # ---- 第 5 步补充：成功升级本身可回滚（规格 §15.7）----
+    w5, _o5, er5 = build_old_vault(FIX / "case5", name="W")
+    vid5 = paths_mod.vault_id(w5)
+    c5 = up("check", w5, er5, "--json")
+    t5 = OWNER.mint(er5, vid5, from_version="1.9.0", to_version="2.0.0",
+                    impact_hash=json.loads(c5.stdout)["impact_hash"])
+    a5 = up("approve", w5, er5, str(t5), "--json")
+    check("5k 前置：case5 升级成功", a5.returncode == 0, a5.stderr[:150])
+    if a5.returncode == 0:
+        rep5 = json.loads(a5.stdout)
+        changed5 = rep5["upgrade_evidence"]["files_changed"]
+        check("5l 记录含 AGENTS.md / 新 index / 副本文件（技术方案 §6.2）",
+              "AGENTS.md" in changed5 and f"{DROPPED}/index.md" in changed5
+              and any(c.startswith(".agents/skills/wikipara/") for c in changed5),
+              f"{len(changed5)} 项")
+        rb = rollback(w5, er5, rep5["run_id"])
+        check("5m rollback --run <成功升级 run_id> → 0", rb.returncode == 0, rb.stderr[:180])
+        rec5 = json.loads(Path(rep5["record_path"]).read_text(encoding="utf-8"))
+        check("5n 回滚不改写 outcome", rec5["outcome"] == "succeeded"
+              and rec5["rolled_back"] is True and rec5["rollback_result"] == "succeeded",
+              f"{rec5['outcome']}/{rec5['rolled_back']}")
+        check("5o 回滚复原 AGENTS.md 声明与副本版本",
+              "version=1.9.0" in (w5 / "AGENTS.md").read_text(encoding="utf-8")
+              and json.loads((skillpack.runtime_copy(w5) / "skills-lock.json")
+                             .read_text(encoding="utf-8"))["version"] == "1.9.0",
+              "声明回到 from、副本 restore 回旧版（head_before 已跟踪）")
+        # 规格 §6.2：回滚只删文件不删目录，收尾又按 §8.3.3 重建索引——
+        # 空目录会被重新派生出 index.md，这是设计后果，不是残留半成品。断言 --check 干净。
+        ci = py(str(PACK / "scripts" / "update_indexes.py"), "--vault", str(w5), "--check")
+        check("5o2 回滚后 --check 不新增 missing/stale（§8.3.3 口径）", ci.returncode == 0,
+              ci.stdout.strip()[:150])
+        check("5p 清单/令牌/记录均保留（§15.7 不得删证据）",
+              Path(rep5["record_path"]).is_file()
+              and any(q.name.startswith("upgrade-impact-") for q in er5.rglob("*.json"))
+              and t5.is_file())
+
     # ---- 第 6 步：失败注入 → 1，rollback 可达，证据保留 ----
     w6, _old6, er6 = build_old_vault(FIX / "case6", name="W")
     vid6 = paths_mod.vault_id(w6)
