@@ -30,7 +30,11 @@ def git(w: Path, *args: str) -> None:
 
 def build(*, with_snapshot: bool = True, install: bool = True,
           commit: bool = True) -> Path:
-    """建一个合规库并返回其路径（调用方负责 cleanup）。"""
+    """建一个合规库并返回其路径（调用方负责 cleanup）。
+
+    每个用例一个独立 fixture 根：共享 /tmp/wikipara-fixtures 会让并行或顺序跑的
+    用例互相踩脏工作树（一个用例留下的未提交 index 会让下一个 apply 直接撞 2）。
+    """
     root = Path(tempfile.mkdtemp(prefix="wp-s2-"))
     w = root / "W"
     argv = [str(PACK / "scripts" / "create_vault.py"), "--vault", str(w)]

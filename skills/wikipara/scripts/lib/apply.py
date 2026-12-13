@@ -16,7 +16,6 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import sys
@@ -24,11 +23,10 @@ from pathlib import Path
 
 from lib import baseline as baseline_mod
 from lib import candidates as candidates_mod
-from lib import clock, evidence, indexing
+from lib import clock, evidence, indexing, kill
 from lib.errors import Aborted, Failed
 
 CRASH_AFTER_ENV = evidence.CRASH_AFTER_ENV
-_DEFAULT_KILL = {"hash"}          # 规格 §5 不变式：hash 类 ERROR 必须是 kill 来源
 
 
 def _dir_of_index(rel: str) -> Path:
@@ -37,50 +35,12 @@ def _dir_of_index(rel: str) -> Path:
 
 
 def _crash_after():
+    """测试注入点（§11.3）：T5 写完第 N 个 index.md 后硬退出，记录停在 in_progress。"""
     raw = os.environ.get(CRASH_AFTER_ENV, "")
     try:
         return int(raw) if raw else None
     except ValueError:
         return None
-
-
-def _load_lint_module(ctx):
-    """从**实际执行的那份工具**读注册表（O3 口径）。
-
-    先置 `sys.dont_write_bytecode`：否则 importlib 会在运行时副本里写
-    `scripts/__pycache__/` —— 那是库内过程产物，规格 §7 明令禁止。
-    """
-    script = Path(ctx.tools_pack) / "scripts" / "lint_content.py"
-    if not script.is_file():
-        return None
-    saved = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec = importlib.util.spec_from_file_location("wikipara_lint_registry", script)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    except Exception:
-        return None
-    finally:
-        sys.dont_write_bytecode = saved
-
-
-def kill_categories(ctx) -> "set[str]":
-    """kill 判定不看类别名字面，看注册表的 `kill_condition`（§8.1）。
-    读不到注册表时退回规格不变式（hash），绝不静默放过。"""
-    mod = _load_lint_module(ctx)
-    reg = getattr(mod, "CATEGORY_REGISTRY", None) if mod else None
-    if isinstance(reg, dict):
-        return {c for c, v in reg.items()
-                if isinstance(v, dict) and v.get("kill_condition") is True}
-    return set(_DEFAULT_KILL)
-
-
-def registered_categories(ctx) -> "set[str]":
-    mod = _load_lint_module(ctx)
-    reg = getattr(mod, "CATEGORY_REGISTRY", None) if mod else None
-    return set(reg) if isinstance(reg, dict) else set()
 
 
 def index_targets(ctx, ui: dict) -> "list[str]":
@@ -209,27 +169,24 @@ def execute(ctx, base) -> int:
     if ctx.er is not None:
         rec["stale_in_progress"] = evidence.stale_unfinished(ctx.er, ctx.vid)
 
-    registry = registered_categories(ctx)
-    if registry:
-        rec["unknown_categories"] = sorted(
-            {f["category"] for f in base.lint.get("findings", [])
-             if f.get("severity") == "ERROR" and f.get("category") not in registry})
+    registry = kill.load_registry(ctx.tools_pack)
+    rec["unknown_categories"] = kill.unknown_error_categories(base.lint, registry)
 
     evidence.write_record(ctx, rec)                              # T4
 
-    # ---- ⑥ hash 类 ERROR → Aborted(3)（写记录 + 日志 + ER 提交，O8）----
-    kills = kill_categories(ctx)
-    kill_hits = [f for f in base.lint.get("findings", [])
-                 if f.get("severity") == "ERROR" and f.get("category") in kills]
-    if kill_hits:
+    # ---- ⑥ 关停级 ERROR → Aborted(3)（记录 + 日志 + ER 提交已在此路径上，O8）----
+    # 判定本身住在 lib/kill.py（只看注册表 kill_condition，不看类别名字面）；
+    # 位置保持在 ⑤ 建 ER 之后、任何库内写入之前（规格 §8.4 不变式：3 必已建 ER）。
+    try:
+        kill.check(base.lint, ctx.tools_pack)
+    except Aborted as exc:
         rec["evidence_surface"]["indexes_rebuilt"] = []
         rec["applied"] = [{"action": "none", "target": "", "planned": [], "files_changed": []}]
-        note = "kill condition: " + ", ".join(sorted({f.get("path", "") for f in kill_hits}))
         try:
-            finish(ctx, "aborted-kill-condition", int(Aborted.code), note=note)
+            finish(ctx, "aborted-kill-condition", int(Aborted.code), note=str(exc))
         except Failed:
-            pass
-        raise Aborted("hash_kill_condition", note)
+            pass                                        # 证据写不下去也要把 3 报出去
+        raise
 
     # ---- 阻断型内容写入请求 → pending-approval-only（库内零写入，规格 §5/§8.2）----
     if rec["blocking"]:

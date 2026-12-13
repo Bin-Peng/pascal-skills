@@ -242,28 +242,12 @@ def stale_unfinished(er: Path, vid: str, now=None, threshold: "int | None" = Non
 
 
 def failed_streak(er: Path, vid: str, now=None) -> int:
-    """自最近一次非 failed 终态起连续 `outcome: failed` 的次数（R4 口径）。
+    """连续 failed 计次——唯一实现在 `lib/suspend.py`（S5 起含 manual-reset 语义）。
 
-    未终结记录（B6）跳过、既不计也不清零；`upgrade-*` 不计（S3 只扫 apply 记录）。
+    这里只做转发：避免「证据层一套计次、挂起层另一套计次」的漂移（§2.4 单一职责纪律）。
     """
-    entries: "list[dict]" = []
-    for p in iter_records(er, vid):
-        rec = read_record(p)
-        if not rec:
-            continue
-        if rec.get("kind") == "upgrade":
-            continue                      # 升级失败不计（§8.4；文件名排除之外的纵深防御）
-        entries.append(rec)
-    entries.sort(key=lambda r: _sort_key(r))
-    streak = 0
-    for rec in reversed(entries):
-        if rec.get("status") != "finished":
-            continue                                     # 不计也不清零（B6）
-        if rec.get("outcome") == "failed":
-            streak += 1
-            continue
-        break
-    return streak
+    from lib import suspend          # 延迟导入：suspend 依赖本模块的扫描原语
+    return suspend.failed_streak(er, vid, now)
 
 
 def _sort_key(record: dict) -> str:

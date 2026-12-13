@@ -30,7 +30,7 @@ from pathlib import Path
 from lib import apply as apply_mod
 from lib import baseline as baseline_mod
 from lib import clock, compliance, candidates as candidates_mod
-from lib import evidence, runid
+from lib import evidence, runid, suspend
 from lib.errors import (Aborted, Blocked, ExitCode, Failed, Refused, Suspended,
                         WikiparaError)
 
@@ -122,17 +122,13 @@ def _record_exists(ctx: Ctx, rid: str) -> bool:
 # ---------------------------------------------------------------- 挂起（②）
 
 def check_suspended(ctx: Ctx) -> None:
-    """S3 最小实现：读 ER 记录计连续 failed（S5 补 manual-reset 生效与复位语义）。
+    """② 挂起判定（S5 起由 lib/suspend.py 承担阈值、manual-reset 生效与时区比较）。
 
-    只读，绝不创建 ER；未终结记录不计也不清零（B6）。
+    只读：绝不创建 ER、绝不写记录或日志（规格 §8.4 不变式「4 不建证据根」）。
     """
-    if ctx.er is None or not Path(ctx.er).is_dir():
+    if ctx.er is None:
         return
-    streak = evidence.failed_streak(ctx.er, ctx.vid)
-    if streak >= SUSPEND_THRESHOLD:
-        raise Suspended("vault_suspended",
-                        f"同一库连续 {streak} 次 failed（≥{SUSPEND_THRESHOLD}）已挂起；"
-                        "需人工复位 manual-reset.json 后才能再跑（规格 §8.4）")
+    suspend.check(ctx)
 
 
 # ---------------------------------------------------------------- git 前置
