@@ -125,12 +125,12 @@ class PlanRefusals(unittest.TestCase):
         r = self.assert_refused_zero_write()
         self.assertIn("forbidden_path", r.stderr)
 
-    def test_version_mismatch(self):
+    def test_version_ahead(self):
         agents = self.w / "AGENTS.md"
         agents.write_text(agents.read_text(encoding="utf-8").replace(
             "version=2.0.0", "version=2.1.0"), encoding="utf-8")
         r = self.assert_refused_zero_write()
-        self.assertIn("version_mismatch", r.stderr)
+        self.assertIn("version_ahead", r.stderr)
 
     def test_missing_vault_argument(self):
         r = V.run([str(V.PACK / "scripts" / "maintenance.py"), "plan", "--json"])
@@ -139,11 +139,12 @@ class PlanRefusals(unittest.TestCase):
     def test_out_inside_vault(self):
         self.assert_refused_zero_write("--out", str(self.w / "plan.json"))
 
-    def test_plan_with_evidence_root_not_implemented_until_s5(self):
+    def test_plan_with_evidence_root_ok_but_creates_nothing(self):
+        """S3：未挂起时带 ER 的 plan 正常返 0（挂起才 4），且绝不建 ER。"""
         er = self.w.parent / "ER"
-        r = V.plan(self.w, "--evidence-root", str(er))
-        self.assertEqual(r.returncode, 70, r.stderr)
-        self.assertFalse(er.exists())
+        r = V.plan(self.w, "--evidence-root", str(er), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(er.exists(), "plan 不创建、不 git init 证据根（规格 §6/D3）")
 
 
 class PlanOut(unittest.TestCase):

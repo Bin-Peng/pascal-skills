@@ -171,21 +171,36 @@ def main(argv=None) -> int:
     try:
         ctx = check_params(args, argv)  # ① 参数形态（S0 起可用）
         if args.cmd == "plan":
-            if ctx["er"] is not None:
-                print("not-implemented: plan --evidence-root 的挂起判定在 S5 落库", file=sys.stderr)
-                return NOT_IMPLEMENTED
             from lib import pipeline
             op = pipeline.PlanOperation(output=getattr(args, "out", None),
-                                        as_json=args.json)
+                                        as_json=args.json,
+                                        judges_suspend=ctx["er"] is not None)
             gate_ctx = pipeline.Ctx(
                 vault=ctx["vault"],
                 vid=paths.vault_id(ctx["vault"]),
                 pack=PACK,
                 tools_pack=ctx["vault"] / pipeline.RUNTIME_COPY,
                 argv=argv,
+                er=ctx["er"],
                 rel_paths=ctx["rel_paths"],
             )
             return pipeline.run(op, gate_ctx)
+        if args.cmd == "apply":
+            from lib import pipeline
+            intent = ({"kind": args.intent, "paths": ctx["rel_paths"]}
+                      if getattr(args, "intent", None) else None)
+            gate_ctx = pipeline.Ctx(
+                vault=ctx["vault"],
+                vid=paths.vault_id(ctx["vault"]),
+                pack=PACK,
+                tools_pack=ctx["vault"] / pipeline.RUNTIME_COPY,
+                argv=argv,
+                er=ctx["er"],
+                rel_paths=[] if intent else ctx["rel_paths"],
+                intent=intent,
+                as_json=bool(args.json),
+            )
+            return pipeline.run(pipeline.ApplyOperation(), gate_ctx)
         if args.cmd == "install":
             # S1：install 最小版（复制覆盖集 + digest，不置只读；S6 定稿）
             from lib import install as install_mod

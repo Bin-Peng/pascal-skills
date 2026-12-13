@@ -1,58 +1,70 @@
-"""统一前置门 GATE（技术方案 §4.2；规格 §6 / §8.2 / §15.6 的单一实现）。
+"""统一前置门 GATE（技术方案 §4.2/§4.3/§4.4；规格 §6/§8.2/§15.6 的单一实现）。
 
-切片归属：S2 交付 ①②③④ 的 plan 路（②挂起/⑤建 ER/⑥hash kill 在 S3–S5 落库）。
+切片归属：S2 交付 ①–④ 的 plan 路；**S3 交付全量**（②挂起 / ③含 git 与 ER git 性 /
+④基线 / ⑤建 ER / ⑥hash kill / ⑦执行 + apply 路）。
 
 固定顺序（除参数位置外逐字；参数位置经业主确认——审批记录第 26 条）：
-  ① 参数形态   —— argparse + CLI 的 check_params（在 maintenance.py；本模块不重复实现）
-  ② 挂起判定   —— 仅 plan 带 --evidence-root / apply / upgrade（`judges_suspend`）
-  ③ 前置       —— 形态 / 版本一致性 / 运行副本锁 / git / 干净树 / 空 HEAD（S2：形态+版本+锁）
-  ④ 基线捕获   —— 只读；不可执行或不可解析 = Refused(2)
-  ⑤ 建证据根   —— 仅 apply / upgrade，且仅当不存在（B2；S3）
-  ⑥ hash kill  —— hash 类 ERROR → Aborted(3)（S5）
-  ⑦ 执行
-退出码只在本模块的 `run()` 里映射一次（异常 → ExitCode 的唯一出口）。
+  ① 参数形态  —— CLI 的 check_params（maintenance.py；argparse 与路径形态）
+  ② 挂起判定  —— 只读：`judges_suspend` 为真时读 ER 记录计次 → Suspended(4)，零写入、不建 ER
+  ③ 前置      —— 形态 → 版本一致性 → 运行副本锁 → git 仓库 → 干净树 → 空 HEAD → ER git 性（B2）
+  ④ 基线捕获  —— 只读；不可执行/不可解析 → Refused(2)（此时 ER 尚未创建）
+  ⑤ 建证据根  —— 仅当 ER 不存在（`ensure_root`）；失败 → Failed(1)
+  ⑥ hash kill —— 基线含 kill_condition 的 ERROR → Aborted(3)
+  ⑦ 执行      —— apply 的 auto-apply / pending-approval-only，plan 的只读扫描
 
-S2 已知边界（S3 收口）：
-  - 版本一致性目前只做「声明 == 执行版本」，差异豁免/version_drift 计算随 lib/compliance.py 落库；
-  - 形态检查暂住本模块，S3 抽到 lib/compliance.py（届时本文件只留门与顺序）。
+⑥ 的实现位置说明：规格要求 `3` 必已建证据根且写记录 + 日志（O8），而记录文件在 T4 才诞生，
+故本门把 kill 判定交给 ⑦ 的 `apply.execute()`——它在 ⑤ 之后、任何库内写入之前求值，
+可观察顺序与 §4.2 逐字一致（`2`/`4` 仍在建 ER 之前，`3` 在建 ER 之后）。
+
+退出码只在本模块 `run()` 里映射一次（异常 → ExitCode 的唯一出口）。
+不变式：`4` 不建 ER（② 在 ⑤ 前）、`3` 必已建 ER、`2` 零写入（①②③④ 均在写入前）。
 """
 from __future__ import annotations
 
 import json
-import re
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from lib import apply as apply_mod
 from lib import baseline as baseline_mod
-from lib import candidates as candidates_mod
-from lib import clock, paths, skillpack
-from lib.errors import (Aborted, Blocked, ExitCode, Failed, Refused,
-                        Suspended, WikiparaError)
+from lib import clock, compliance, candidates as candidates_mod
+from lib import evidence, runid
+from lib.errors import (Aborted, Blocked, ExitCode, Failed, Refused, Suspended,
+                        WikiparaError)
 
-RUNTIME_COPY = Path(".agents") / "skills" / "wikipara"
+RUNTIME_COPY = compliance.RUNTIME_COPY
+SUSPEND_THRESHOLD = 3                  # 规格 §8.4：连续 3 次 failed → 挂起
 
 
 @dataclass
 class Ctx:
     vault: Path
     vid: str
-    pack: Path                      # 当前执行的包根
-    tools_pack: Path                # 基线/m-verify 用哪份工具（O3）
+    pack: Path
+    tools_pack: Path
     argv: "list[str]" = field(default_factory=list)
     er: "Path | None" = None
     run_id: str = ""
     head_before: "str | None" = None
     rel_paths: "list[str]" = field(default_factory=list)
+    intent: "dict | None" = None
+    as_json: bool = False
     started_at: datetime = field(default_factory=clock.now_utc)
+    version_drift: bool = False
+    skill_version: str = ""
+    evidence_root_changed: bool = False
+    record: dict = field(default_factory=dict)
+    record_paths: "list[str]" = field(default_factory=list)
 
 
 class Operation:
-    """子命令的实现体；GATE 只按开关调用它。"""
+    """子命令实现体；GATE 只按开关调用它。"""
 
     judges_suspend: bool = False
     creates_evidence_root: bool = False
-    judges_hash_kill: bool = False
+    judges_hash_kill: bool = False        # 由 ⑦ 内 apply.execute 求值（见模块 docstring）
 
     def preflight(self, ctx: Ctx) -> None:
         raise NotImplementedError
@@ -65,156 +77,138 @@ class Operation:
 
 
 def run(op: Operation, ctx: Ctx) -> int:
-    """① 已在 CLI 完成；此处按 ②→⑦ 顺序推进，并把异常映射成唯一退出码。"""
+    """① 已在 CLI 完成；此处 ②→⑦，并把异常映射成唯一退出码。"""
     try:
         if op.judges_suspend:
-            from lib import suspend  # noqa: WPS433  (S5 落库)
-            suspend.check(ctx)          # type: ignore[attr-defined]
+            check_suspended(ctx)
         op.preflight(ctx)
         base = op.baseline(ctx)
         if op.creates_evidence_root:
-            from lib import evidence  # noqa: WPS433  (S3 落库)
-            evidence.ensure_root(ctx)   # type: ignore[attr-defined]
-        if op.judges_hash_kill:
-            from lib import kill  # noqa: WPS433  (S5 落库)
-            kill.check(base, ctx)       # type: ignore[attr-defined]
+            ctx.run_id = runid.allocate_run_id(lambda rid: _record_exists(ctx, rid))
+            evidence.ensure_root(ctx)
+            ctx.evidence_root_changed = evidence.evidence_root_changed(ctx, ctx.er, ctx.vid)
+            ctx.record = evidence.new_record(ctx, "apply", base.as_record())
         return op.execute(ctx, base)
     except Refused as exc:
-        print(f"refused[REFUSED]: {exc}", file=_stderr())
+        _err("refused", exc)
         return int(ExitCode.REFUSED)
     except Suspended as exc:
-        print(f"refused[SUSPENDED]: {exc}", file=_stderr())
+        _err("suspended", exc)
         return int(ExitCode.SUSPENDED)
     except Aborted as exc:
-        print(f"aborted: {exc}", file=_stderr())
+        _err("aborted", exc)
         return int(ExitCode.ABORTED)
     except Blocked as exc:
+        _err("blocked", exc)
         return int(ExitCode.OK)
     except Failed as exc:
-        print(f"failed: {exc}", file=_stderr())
+        _err("failed", exc)
         return int(ExitCode.FAILED)
-    except WikiparaError as exc:            # 兜底：保持码表单一来源
-        print(f"refused[{exc.code.name}]: {exc}", file=_stderr())
+    except WikiparaError as exc:
+        _err(f"refused[{exc.code.name}]", exc)
         return int(exc.code)
 
 
-def _stderr():
-    import sys
-    return sys.stderr
+def _err(tag: str, exc: WikiparaError) -> None:
+    print(f"{tag}[{exc.code.name}]: {exc}", file=__import__("sys").stderr)
 
 
-# ---------------- ③ 前置（S2 版；S3 抽到 lib/compliance.py） ----------------
-
-def load_manifest(pack: Path) -> dict:
-    with open(Path(pack) / "default-manifest.json", "r", encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def declared_version(vault: Path, manifest: dict) -> "str | None":
-    """读 AGENTS.md 的机读声明行；缺失/不可解析 → None。"""
-    agents = Path(vault) / manifest["declaration"]["file"]
-    if not agents.is_file():
-        return None
-    pattern = re.compile(manifest["declaration"]["pattern"])
-    m = pattern.search(agents.read_text(encoding="utf-8"))
-    return m.group(1) if m else None
+def _record_exists(ctx: Ctx, rid: str) -> bool:
+    if ctx.er is None or ctx.head_before is None:
+        return False
+    return (Path(ctx.er) / ctx.vid / str(ctx.head_before) / f"{rid}.json").exists()
 
 
-def _forbidden_hits(vault: Path) -> "list[str]":
-    hits: "list[str]" = []
-    for rel in ("system", "docs/rules", "scripts", "runs", "maintenance-log.md"):
-        if (vault / rel).exists():
-            hits.append(rel)
-    hits.extend(p.relative_to(vault).as_posix() for p in sorted(vault.glob("acceptance-*.md")))
-    return hits
+# ---------------------------------------------------------------- 挂起（②）
+
+def check_suspended(ctx: Ctx) -> None:
+    """S3 最小实现：读 ER 记录计连续 failed（S5 补 manual-reset 生效与复位语义）。
+
+    只读，绝不创建 ER；未终结记录不计也不清零（B6）。
+    """
+    if ctx.er is None or not Path(ctx.er).is_dir():
+        return
+    streak = evidence.failed_streak(ctx.er, ctx.vid)
+    if streak >= SUSPEND_THRESHOLD:
+        raise Suspended("vault_suspended",
+                        f"同一库连续 {streak} 次 failed（≥{SUSPEND_THRESHOLD}）已挂起；"
+                        "需人工复位 manual-reset.json 后才能再跑（规格 §8.4）")
 
 
-def verify_runtime_copy(vault: Path) -> Path:
-    """运行副本必须存在且与其自带锁一致（规格 §4.1/§4.2；B-7 只对 plan/apply 拦）。"""
-    copy = Path(vault) / RUNTIME_COPY
-    if not copy.is_dir():
-        raise Refused("runtime_copy_missing",
-                      f"未安装运行时副本：{copy}（先执行 install）")
-    lock_path = copy / "skills-lock.json"
-    if not lock_path.is_file():
-        raise Refused("runtime_copy_lock_missing", f"运行时副本缺 skills-lock.json：{copy}")
-    lock = json.loads(lock_path.read_text(encoding="utf-8"))
-    files = skillpack.locked_file_set(copy)
-    if sorted(lock.get("files", {})) != sorted(files):
-        raise Refused("lock_mismatch", "运行时副本锁文件集与覆盖集不一致（B1）")
-    for rel in files:
-        if lock["files"][rel] != skillpack.file_sha256(copy / rel):
-            raise Refused("lock_mismatch", f"运行时副本内容被改动：{rel}")
-    if lock.get("pack_digest") != skillpack.pack_digest(copy):
-        raise Refused("lock_mismatch", "运行时副本 pack_digest 与锁不一致")
-    return copy
+# ---------------------------------------------------------------- git 前置
 
-
-def preflight_common(ctx: Ctx) -> None:
-    """形态 → 版本一致性 → 运行副本锁（顺序显式，先撞者先报）。"""
-    vault = ctx.vault
-    manifest = load_manifest(ctx.pack)
-
-    if not (vault / manifest["declaration"]["file"]).is_file():
-        raise Refused("not_compliant_vault",
-                      f"缺 {manifest['declaration']['file']}（规格 §3 最小形态）")
-    for entry in manifest["directories"]:
-        if entry.get("index") == "optional":
-            continue
-        d = vault / entry["path"]
-        if not d.is_dir():
-            raise Refused("not_compliant_vault", f"缺必需目录 {entry['path']}/（规格 §3）")
-    hits = _forbidden_hits(vault)
-    if hits:
-        raise Refused("forbidden_path",
-                      "库内出现具名规则/过程产物副本：" + ", ".join(hits) + "（规格 §3）")
-
-    declared = declared_version(vault, manifest)
-    if declared is None:
-        raise Refused("declaration_unparsable",
-                      "AGENTS.md 版本声明缺失或不可解析；先执行 upgrade --repair（规格 §15.3）")
-    executing = manifest["skill_version"]
-    if declared != executing:
-        raise Refused("version_mismatch",
-                      f"库声明 {declared} ≠ 执行版本 {executing}；先执行 upgrade（规格 §15.3）")
-
-    ctx.tools_pack = verify_runtime_copy(vault)
-
-
-def git_head(vault: Path) -> "str | None":
-    """S3 用；S2 的 plan 不要求 git（规格 §4.4 表：plan 的 preflight 只查形态+版本+锁）。"""
-    import subprocess
-    try:
-        proc = subprocess.run(["git", "-C", str(vault), "rev-parse", "HEAD"],
+def git_state(vault: Path) -> dict:
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(vault), *args],
                               capture_output=True, text=True)
-    except OSError:
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        raise Refused("vault_not_git", "目标库不是 git 仓库（规格 §8.2：git 仓库 → 2、零写入）")
+    if Path(top.stdout.strip()).resolve() != Path(vault).resolve():
+        raise Refused("vault_not_git_root",
+                      f"git 顶层 {top.stdout.strip()} ≠ --vault {vault}")
+    head = git("rev-parse", "HEAD")
+    if head.returncode != 0:
+        raise Refused("empty_head", "空仓库（无提交）→ 前置拒绝（规格 §8.1）")
+    porcelain = git("status", "--porcelain")
+    if porcelain.returncode != 0:
+        raise Refused("git_state_unreadable", porcelain.stderr.strip())
+    dirty = [ln for ln in porcelain.stdout.splitlines() if ln.strip()]
+    return {"toplevel": Path(top.stdout.strip()).resolve().as_posix(),
+            "head": head.stdout.strip(), "dirty": dirty}
 
 
-# ---------------- plan 实现体 ----------------
+# ---------------------------------------------------------------- 子命令实现体
+
+class _ReadonlyPreflightMixin:
+    @staticmethod
+    def _shape_and_version(ctx: Ctx, *, need_git: bool) -> None:
+        manifest = compliance.load_manifest(ctx.pack)
+        compliance.check_shape(ctx.vault, manifest)
+        ctx.version_drift = compliance.check_version(ctx, ctx.vault, ctx.pack, manifest)
+        ctx.skill_version = manifest["skill_version"]
+        ctx.tools_pack = compliance.verify_runtime_copy(ctx.vault)
+        if need_git:
+            state = git_state(ctx.vault)
+            if state["dirty"]:
+                raise Refused("dirty_tree",
+                              "工作树不干净（规格 §8.2：干净树 → 2、零写入）："
+                              + "; ".join(state["dirty"][:5]))
+            ctx.head_before = state["head"]
+        if ctx.er is not None:
+            evidence.check_existing_root(ctx.er)        # B2：存在即必须为 git 仓库
+
 
 class PlanOperation(Operation):
-    judges_suspend = False          # 不带 --evidence-root 时不判挂起（规格 §6/§8.4）
+    """只读扫描：不建 ER、不判 hash、不要求 git（规格 §4.4 表）。"""
 
-    def __init__(self, *, output: "str | None", as_json: bool) -> None:
+    def __init__(self, *, output: "str | None", as_json: bool,
+                 judges_suspend: bool = False) -> None:
         self.output = output
         self.as_json = as_json
+        self.judges_suspend = judges_suspend
 
     def preflight(self, ctx: Ctx) -> None:
-        preflight_common(ctx)
+        manifest = compliance.load_manifest(ctx.pack)
+        compliance.check_shape(ctx.vault, manifest)
+        ctx.version_drift = compliance.check_version(ctx, ctx.vault, ctx.pack, manifest)
+        ctx.skill_version = manifest["skill_version"]
+        ctx.tools_pack = compliance.verify_runtime_copy(ctx.vault)
+        if ctx.er is not None:
+            evidence.check_existing_root(ctx.er)        # 带 ER 才校验其 git 性（B2）
 
     def baseline(self, ctx: Ctx) -> baseline_mod.Baseline:
         return baseline_mod.capture(ctx.vault, ctx.tools_pack)
 
     def execute(self, ctx: Ctx, base: baseline_mod.Baseline) -> int:
-        cands = candidates_mod.collect(
-            ctx.vault, base.update_indexes, base.lint["findings"],
-            narrowed=bool(ctx.rel_paths), paths=ctx.rel_paths)
+        cands = candidates_mod.collect(ctx.vault, base.update_indexes, base.lint["findings"],
+                                       narrowed=bool(ctx.rel_paths), paths=ctx.rel_paths)
         payload = {
             "command": "plan",
             "vault": str(ctx.vault),
             "vault_id": ctx.vid,
+            "skill_version": ctx.skill_version,
+            "version_drift": ctx.version_drift,
             "narrowed": bool(ctx.rel_paths),
             "candidates": [c.as_dict() for c in cands],
             "summary": candidates_mod.summarize(cands),
@@ -223,13 +217,13 @@ class PlanOperation(Operation):
                 "update_indexes": {k: base.update_indexes[k] for k in ("checked", "missing", "stale")},
                 "lint": {k: base.lint[k] for k in ("errors", "warnings", "findings_count")},
             },
-            "stale_in_progress": [],       # S5（挂起/陈旧记录）落库后填入
+            "stale_in_progress": (evidence.stale_unfinished(ctx.er, ctx.vid)
+                                  if ctx.er is not None else []),
             "evidence_root": str(ctx.er) if ctx.er else None,
         }
         if self.output:
-            out = Path(self.output)
-            out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                           encoding="utf-8")
+            Path(self.output).write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if self.as_json or self.output:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
@@ -237,5 +231,30 @@ class PlanOperation(Operation):
                 print(f"{c.tier:24s} [{c.type}] {c.target}: {c.detail}")
             s = payload["summary"]
             print(f"\ncandidates={s['total']} {s['by_tier']}")
+            if payload["stale_in_progress"]:
+                print("stale_in_progress: " + ", ".join(payload["stale_in_progress"])
+                      + "（可用 rollback --run <id> 自愈，或人工复位）")
             print("plan 只读：未写入任何文件（候选分级见规格 §5）")
         return int(ExitCode.OK)
+
+
+class ApplyOperation(Operation):
+    """GATE 全量 + 唯一一次 auto-apply。"""
+
+    judges_suspend = True
+    creates_evidence_root = True
+    judges_hash_kill = True
+
+    def preflight(self, ctx: Ctx) -> None:
+        _ReadonlyPreflightMixin._shape_and_version(ctx, need_git=True)
+        if ctx.er is None:
+            raise Refused("missing_evidence_root", "apply 必须带 --evidence-root（规格 §6）")
+
+    def baseline(self, ctx: Ctx) -> baseline_mod.Baseline:
+        state = git_state(ctx.vault)
+        ctx.head_before = state["head"]
+        return baseline_mod.capture(ctx.vault, ctx.tools_pack,
+                                    git={"head": state["head"], "clean": not state["dirty"]})
+
+    def execute(self, ctx: Ctx, base: baseline_mod.Baseline) -> int:
+        return apply_mod.execute(ctx, base)

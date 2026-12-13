@@ -136,12 +136,13 @@ class NoWritesBeyondParams(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_apply_valid_params_not_implemented_no_writes(self):
+    def test_apply_valid_params_still_refuses_non_compliant_vault(self):
+        """S3 起 apply 走 GATE：空库在 ③ 就被拒（2），且仍不得创建证据根。"""
         er = self.tmp / "ER"
         snapshot = sorted(p.as_posix() for p in self.tmp.rglob("*"))
         r = run_maint("apply", "--vault", str(self.vault), "--evidence-root", str(er))
-        self.assertEqual(r.returncode, 70, r.stderr)
-        self.assertIn("not-implemented", r.stderr)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("not_compliant_vault", r.stderr)
         self.assertEqual(sorted(p.as_posix() for p in self.tmp.rglob("*")), snapshot)
         self.assertFalse(er.exists())
 

@@ -37,8 +37,8 @@
         "tools_pack": {"type": "string", "description": "O3：plan/apply/verify/rollback=运行时副本；upgrade=<AUTH_PACK>"},
         "captured_at": {"type": "string", "format": "date-time"},
         "git": {"type": "object"},
-        "update_indexes": {"type": "object", "required": ["exit_code"], "properties": {"exit_code": {"type": "integer"}, "missing": {"type": "integer"}, "stale": {"type": "integer"}, "secret_index": {"type": "array"}}},
-        "lint": {"type": "object", "required": ["exit_code", "errors", "warnings", "findings_count"], "properties": {"exit_code": {"type": "integer"}, "errors": {"type": "integer"}, "warnings": {"type": "integer"}, "findings_count": {"type": "integer"}, "categories": {"type": "array", "items": {"type": "string"}}, "findings_digest": {"type": "string"}, "findings": {"type": "array"}}}
+        "update_indexes": {"type": "object", "required": ["exit_code", "missing", "stale"], "properties": {"exit_code": {"type": "integer"}, "checked": {"type": "integer"}, "missing": {"type": "array", "items": {"type": "string"}}, "stale": {"type": "array", "items": {"type": "string"}}, "secret_index": {"type": "object"}}},
+        "lint": {"type": "object", "required": ["exit_code", "errors", "warnings", "findings_count"], "properties": {"exit_code": {"type": "integer"}, "errors": {"type": "integer"}, "warnings": {"type": "integer"}, "findings_count": {"type": "integer"}, "categories": {"type": "object"}, "findings_digest": {"type": "string"}, "findings": {"type": "array"}}}
       }
     },
     "post_check": {"type": ["object", "null"], "description": "m-verify 复跑结果，形状同 baseline（finished 时非 null）"},

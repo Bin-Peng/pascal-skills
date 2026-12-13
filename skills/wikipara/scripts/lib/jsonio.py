@@ -75,7 +75,7 @@ def create_exclusive(path: Path, text: str) -> bool:
     return True
 
 
-def append_once(path: Path, block: str) -> None:
+def append_once(path: Path, block: str) -> Path:
     """日志单块写（§5.1 T8）：一次 write() 落一整块，避免半条记录。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,3 +85,4 @@ def append_once(path: Path, block: str) -> None:
         fh.write(block)
         fh.flush()
         os.fsync(fh.fileno())
+    return path
