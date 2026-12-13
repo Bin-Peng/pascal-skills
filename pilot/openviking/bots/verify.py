@@ -16,8 +16,10 @@ import asyncio
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -36,7 +38,7 @@ MATRIX_PATH = HERE / "artifacts" / "synthetic-matrix.json"
 OV_BASE = "http://127.0.0.1:19345"
 ADAPTER_BASE = "http://127.0.0.1:19347"
 SCOPE_PREFIX = "viking://resources/orca-bot-memory/"
-COMBINED_SUBJECT = "OpenViking memory check 2"
+COMBINED_SUBJECT = "OpenViking memory check 3"
 NATURAL_SUBJECT_PREFIX = "Quick synthetic fact check current"
 
 
@@ -51,6 +53,8 @@ def natural_targets(matrix: dict[str, Any]) -> dict[str, str]:
     return {name: f"{NATURAL_SUBJECT_PREFIX} {name}" for name in names}
 
 
+SERVICE_ROOT_KEY = Path.home() / "openviking-pilot" / "config" / "root-api-key"
+ADAPTER_STABLE = HOME / "app" / "memory_adapter.py"
 
 
 def now() -> str:
@@ -64,16 +68,46 @@ def read_json(path: Path) -> Any:
         return None
 
 
-def http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None) -> Any:
+def backend_key() -> str | None:
+    config = read_json(CONFIG) or {}
+    key_file = (config.get("openviking") or {}).get("api_key_file")
+    if not key_file:
+        return None
+    path = Path(str(key_file)).expanduser()
+    if not path.is_file():
+        return None
+    if stat.S_IMODE(path.stat().st_mode) & 0o077:
+        return None
+    return path.read_text(encoding="utf-8").strip() or None
+
+
+def http_json(
+    url: str,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    key: str | None = None,
+) -> Any:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(
-        url,
-        data=data,
-        method=method,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
-    )
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if key:
+        headers["X-API-Key"] = key
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def http_status(url: str, key: str | None = None) -> int | None:
+    headers = {"Accept": "application/json"}
+    if key:
+        headers["X-API-Key"] = key
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception:
+        return None
 
 
 def orca_json(args: list[str]) -> Any:
@@ -212,8 +246,8 @@ async def direct_checks(tokens: dict[str, str], matrix: dict[str, Any]) -> dict[
     }
 
 
-def tasks_evidence() -> dict[str, Any]:
-    data = http_json(f"{OV_BASE}/api/v1/tasks?limit=200")
+def tasks_evidence(key: str | None) -> dict[str, Any]:
+    data = http_json(f"{OV_BASE}/api/v1/tasks?limit=200", key=key)
     tasks = data.get("result") or []
     memory_tasks = [task for task in tasks if str(task.get("resource_id", "")).startswith(SCOPE_PREFIX)]
     writes = [task for task in memory_tasks if task.get("task_type") == "content_write"]
@@ -236,11 +270,13 @@ def tasks_evidence() -> dict[str, Any]:
     }
 
 
-def existing_resources() -> dict[str, Any]:
+def existing_resources(key: str | None) -> dict[str, Any]:
     out = {}
     for uri in ("viking://resources/pilot-synthetic", "viking://resources/ov-pilot-pascal-skills"):
         try:
-            stat = http_json(f"{OV_BASE}/api/v1/fs/stat?uri={urllib.parse.quote(uri, safe='')}")
+            stat = http_json(
+                f"{OV_BASE}/api/v1/fs/stat?uri={urllib.parse.quote(uri, safe='')}", key=key
+            )
             result = stat.get("result") or {}
             out[uri] = {"exists": True, "is_dir": bool(result.get("isDir")), "size": result.get("size")}
         except Exception as exc:
@@ -279,6 +315,130 @@ def registration_checks(matrix: dict[str, Any]) -> dict[str, Any]:
             "bot_tools_file_mode": mode,
         }
     return out
+
+
+def auth_evidence(key: str | None) -> dict[str, Any]:
+    health = http_json(f"{OV_BASE}/health")
+    ready = http_json(f"{OV_BASE}/ready")
+    root_key = SERVICE_ROOT_KEY.read_text(encoding="utf-8").strip() if SERVICE_ROOT_KEY.is_file() else None
+    return {
+        "health_auth_mode": health.get("auth_mode"),
+        "ready_checks": {
+            name: (value.get("status") if isinstance(value, dict) else value)
+            for name, value in (ready.get("checks") or {}).items()
+        },
+        "no_credential_status": http_status(f"{OV_BASE}/api/v1/fs/stat?uri=viking%3A%2F%2Fresources"),
+        "wrong_key_status": http_status(
+            f"{OV_BASE}/api/v1/fs/stat?uri=viking%3A%2F%2Fresources", "Z" * 43
+        ),
+        "adapter_key_status": http_status(
+            f"{OV_BASE}/api/v1/fs/stat?uri=viking%3A%2F%2Fresources", key
+        ),
+        "root_admin_status": http_status(f"{OV_BASE}/api/v1/admin/accounts", root_key),
+    }
+
+
+def launchd_evidence() -> dict[str, Any]:
+    label = "local.openviking.bot-memory"
+    uid = os.getuid()
+    proc = subprocess.run(
+        ["launchctl", "print", f"gui/{uid}/{label}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    text = proc.stdout
+    pid = None
+    state = None
+    runs = None
+    program = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("pid = "):
+            try:
+                pid = int(line.split("=", 1)[1])
+            except ValueError:
+                pass
+        elif line.startswith("state = ") and state is None:
+            state = line.split("=", 1)[1].strip()
+        elif line.startswith("runs = "):
+            try:
+                runs = int(line.split("=", 1)[1])
+            except ValueError:
+                pass
+        elif line.startswith("program = "):
+            program = line.split("=", 1)[1].strip()
+    stable_sha = None
+    repo_sha = None
+    if ADAPTER_STABLE.is_file():
+        stable_sha = __import__("hashlib").sha256(ADAPTER_STABLE.read_bytes()).hexdigest()
+    repo_adapter = HERE / "memory_adapter.py"
+    if repo_adapter.is_file():
+        repo_sha = __import__("hashlib").sha256(repo_adapter.read_bytes()).hexdigest()
+    recovery = read_json(HERE / "artifacts" / "adapter-launchd-recovery.json") or {}
+    return {
+        "label": label,
+        "loaded": proc.returncode == 0,
+        "state": state,
+        "pid": pid,
+        "runs": runs,
+        "program": program,
+        "stable_path": str(ADAPTER_STABLE),
+        "stable_exists": ADAPTER_STABLE.is_file(),
+        "stable_matches_repo": bool(stable_sha and repo_sha and stable_sha == repo_sha),
+        "recovery": recovery,
+    }
+
+
+def trust_boundary_evidence(key: str | None) -> dict[str, Any]:
+    adapter_key_file = None
+    config = read_json(CONFIG) or {}
+    key_file = (config.get("openviking") or {}).get("api_key_file")
+    if key_file:
+        adapter_key_file = Path(str(key_file)).expanduser()
+    def mode_of(path: Path | None) -> str | None:
+        if path and path.is_file():
+            return oct(stat.S_IMODE(path.stat().st_mode))
+        return None
+    def same_user_reads(path: Path | None) -> bool | None:
+        if not path or not path.is_file():
+            return None
+        try:
+            with open(path, "rb") as handle:
+                handle.read(1)
+            return True
+        except OSError:
+            return False
+    # Measure whether either key appears in repository files, without printing it.
+    repo_hits = 0
+    roots = [REPO]
+    keys = []
+    for path in (adapter_key_file, SERVICE_ROOT_KEY):
+        if path and path.is_file():
+            try:
+                keys.append(path.read_text(encoding="utf-8").strip())
+            except OSError:
+                pass
+    for root in roots:
+        for candidate in root.rglob("*"):
+            if not candidate.is_file() or ".git" in candidate.parts:
+                continue
+            if candidate.stat().st_size > 2_000_000:
+                continue
+            try:
+                text = candidate.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            if any(value and value in text for value in keys):
+                repo_hits += 1
+    return {
+        "adapter_key_file_mode": mode_of(adapter_key_file),
+        "root_key_file_mode": mode_of(SERVICE_ROOT_KEY),
+        "same_user_can_read_adapter_key": same_user_reads(adapter_key_file),
+        "same_user_can_read_root_key": same_user_reads(SERVICE_ROOT_KEY),
+        "credential_files_in_repo": repo_hits,
+        "note": "same macOS user can read 0600 key files; this is the local trust boundary",
+    }
 
 
 def actual_sessions(matrix: dict[str, Any]) -> list[dict[str, Any]]:
@@ -323,6 +483,9 @@ def actual_sessions(matrix: dict[str, Any]) -> list[dict[str, Any]]:
                 for marker in (
                     "not in my memory",
                     "no memory",
+                    "do not have",
+                    "don't have",
+                    "not have a memory",
                     "does not match",
                     "not the requested",
                     "cannot confirm",
@@ -394,6 +557,8 @@ def main() -> int:
     if len(tokens) != len(matrix):
         raise SystemExit("token file and synthetic matrix disagree")
 
+    key = backend_key()
+    root_key = SERVICE_ROOT_KEY.read_text(encoding="utf-8").strip() if SERVICE_ROOT_KEY.is_file() else None
     direct = asyncio.run(direct_checks(tokens, matrix))
     payload = {
         "generated_at": now(),
@@ -405,8 +570,13 @@ def main() -> int:
             "openviking_base": config.get("openviking", {}).get("base_url"),
         },
         "direct": direct,
-        "openviking_tasks": tasks_evidence(),
-        "existing_resources": existing_resources(),
+        "openviking_tasks": tasks_evidence(root_key),
+        "existing_resources": existing_resources(key),
+        "auth": auth_evidence(key),
+        "launchd": launchd_evidence(),
+        "service_restart": read_json(HERE / "artifacts" / "service-restart.json") or {},
+        "post_auth_write": read_json(HERE / "artifacts" / "post-auth-write.json") or {},
+        "trust_boundary": trust_boundary_evidence(key),
         "registrations": registration_checks(matrix),
         "actual_sessions": actual_sessions(matrix),
         "natural_recall": natural_recall(matrix),
@@ -434,6 +604,16 @@ def main() -> int:
     checks.append(("active recall works without a tool hint (Pi and Hermes)", all(item["found"] and item["own_value_in_answer"] and any("memory_find" in name for name in item["tool_names"]) for item in payload["natural_recall"])))
     checks.append(("old capability URL is dead", bool(payload["rotation"]) and payload["rotation"][-1].get("old_url_status_after") == 401))
     checks.append(("config stores token hashes, not tokens", not payload["config_token_fields_present"]))
+    checks.append(("backend auth mode is api_key", payload["auth"]["health_auth_mode"] == "api_key"))
+    checks.append(("backend rejects missing and wrong credentials", payload["auth"]["no_credential_status"] == 401 and payload["auth"]["wrong_key_status"] == 401))
+    checks.append(("adapter backend key is accepted", payload["auth"]["adapter_key_status"] == 200))
+    checks.append(("root admin key still works", payload["auth"]["root_admin_status"] == 200))
+    checks.append(("service ready checks all ok", all(value == "ok" for value in payload["auth"]["ready_checks"].values())))
+    checks.append(("adapter is launchd-managed from the stable path", payload["launchd"]["loaded"] and payload["launchd"]["state"] == "running" and payload["launchd"]["stable_matches_repo"]))
+    checks.append(("adapter recovered after an exit", bool(payload["launchd"]["recovery"]) and payload["launchd"]["recovery"].get("pid_after") not in (None, payload["launchd"]["recovery"].get("pid_before")) and payload["launchd"]["recovery"].get("health_after", {}).get("status") == "ok"))
+    checks.append(("service restart kept api_key auth healthy", bool(payload["service_restart"]) and payload["service_restart"].get("pid_after") not in (None, payload["service_restart"].get("pid_before")) and payload["service_restart"].get("health", {}).get("auth_mode") == "api_key" and payload["service_restart"].get("no_credential_status") == 401))
+    checks.append(("post-auth explicit write still uses vectors_only", bool(payload["post_auth_write"]) and payload["post_auth_write"].get("status") == "written" and payload["post_auth_write"].get("semantic_status") == "skipped" and payload["post_auth_write"].get("find_total", 0) >= 1 and payload["post_auth_write"].get("read_has_value") is True))
+    checks.append(("key files are 0600 and absent from the repo", payload["trust_boundary"]["adapter_key_file_mode"] in ("0o600", "0o400") and payload["trust_boundary"]["root_key_file_mode"] in ("0o600", "0o400") and payload["trust_boundary"]["credential_files_in_repo"] == 0))
     payload["checks"] = [{"name": name, "pass": bool(passed)} for name, passed in checks]
     payload["all_pass"] = all(item["pass"] for item in payload["checks"])
 
@@ -456,6 +636,15 @@ def main() -> int:
     for item in payload["checks"]:
         lines.append(f"| {item['name']} | {'PASS' if item['pass'] else 'FAIL'} |")
     lines += [
+        "",
+        "## 后端认证与常驻",
+        "",
+        f"- auth_mode：{payload['auth']['health_auth_mode']}；无凭据 HTTP {payload['auth']['no_credential_status']}，错误凭据 HTTP {payload['auth']['wrong_key_status']}，适配器凭据 HTTP {payload['auth']['adapter_key_status']}。",
+        f"- 适配器：{payload['launchd']['label']}，state={payload['launchd']['state']}，stable={payload['launchd']['stable_path']}。",
+        f"- 退出自恢复：pid {payload['launchd']['recovery'].get('pid_before')} → {payload['launchd']['recovery'].get('pid_after')}，{payload['launchd']['recovery'].get('recovery_seconds')}s。",
+        f"- 同用户信任边界：适配器 key 文件 mode={payload['trust_boundary']['adapter_key_file_mode']}，同用户可读={payload['trust_boundary']['same_user_can_read_adapter_key']}；仓库中出现凭据文件数={payload['trust_boundary']['credential_files_in_repo']}。",
+        f"- OpenViking 重启：pid {payload['service_restart'].get('pid_before')} → {payload['service_restart'].get('pid_after')}，{payload['service_restart'].get('recovery_seconds')}s；无凭据仍 HTTP {payload['service_restart'].get('no_credential_status')}。",
+        f"- 认证后显式写入：{payload['post_auth_write'].get('status')}，semantic={payload['post_auth_write'].get('semantic_status')}，可检索={payload['post_auth_write'].get('find_total')}，回读新值={payload['post_auth_write'].get('read_has_value')}。",
         "",
         "## 逐 Bot 实际新会话",
         "",

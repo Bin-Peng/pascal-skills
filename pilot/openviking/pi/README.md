@@ -27,6 +27,8 @@ pilot/openviking/pi/
 
 只读工具：`find`、`search`、`read`、`list`、`tree`、`grep`、`glob`。`write`、`edit`、`remember`、`forget`、`add_resource`、`add_skill` 等在 `toolExposure` 里标为 `hidden`；runner 的 `--tools` 白名单只列上述 7 个，双重限制。
 
+后端已启用 API key 认证：临时 agent 的 `mcp.json` 使用 `Authorization: Bearer ${OPENVIKING_API_KEY}`；key 只通过子进程环境变量传入，不写入 `mcp.json` 或 artifacts。runner 从 `OV_PILOT_API_KEY` 或 `OV_PILOT_API_KEY_FILE` 读取 key。
+
 ## 复跑
 
 ```bash
@@ -85,6 +87,10 @@ Source: `viking://resources/ov-pilot-pascal-skills/pi-recall/project-facts.md/pr
 2. **项目规则的作用是稳定约束**：`AGENTS.md` 规则明确要求 `find` → `read` → 引用 URI，并禁止凭记忆回答；`enabled` 因此严格先检索后回答。去掉规则后模型仍可能检索，但不保证。
 3. **不是会话自动捕获**：只读回合前后任务列表无新增，`total_memories` 不变（12），没有 `session_commit`/`remember`；本轮没有验证写入式自动捕获。
 4. **隔离边界**：测试使用 `--agent-dir` + 临时 cwd；`pi mcp list` 的默认用户配置仍只有 `magpie-settings`、`exa`。测试结束后临时 agent dir 保留在 artifacts 作证据，但不会影响新的默认 Pi 会话。
+
+## API key 迁移后的复跑
+
+2026-12-14 后端切到 `auth_mode=api_key` 后，用 `OV_PILOT_API_KEY_FILE=~/.openviking-bot-memory/backend-api-key` 重新 seed 并跑了 `enabled` 用例：临时 agent 的 MCP 连接正常，模型仍先 `find` 再 `read`，答案使用 **23 minutes**；`mcp.json` 只含 `Authorization: Bearer ${OPENVIKING_API_KEY}` 占位，key 仅通过子进程环境变量传入，证据目录中没有 key。
 
 ## 证据目录
 

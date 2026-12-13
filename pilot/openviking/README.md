@@ -32,11 +32,12 @@
 | --- | --- | --- |
 | `OV_PILOT_ENABLED` | 关闭 | 设为 `1` 才允许任何网络调用。 |
 | `OV_PILOT_BASE_URL` | `http://127.0.0.1:19345` | 环回服务地址；端口以实际部署为准。 |
-| `OV_PILOT_API_KEY` | 空 | 可选；只放环境变量，不写文件、不落日志。dev 模式服务不需要。 |
+| `OV_PILOT_API_KEY` | 空 | 可选；只放环境变量，不写文件、不落日志。API key 模式下由 `run.sh` 自动读取下面的文件；显式设置时优先。 |
+| `OV_PILOT_API_KEY_FILE` | 空（`run.sh` 默认 `~/.openviking-bot-memory/backend-api-key`） | 0600 key 文件路径；用于 `auth_mode=api_key` 的数据 API。 |
 | `OV_PILOT_NAMESPACE` | `ov-pilot-pascal-skills` | `viking://resources/` 下的项目级命名空间。 |
 | `OV_PILOT_TIMEOUT` | `5` | 单请求超时秒数；健康探测最多 3 秒。 |
 
-本轮实测服务：`OpenViking 0.5.8`，`auth_mode=dev`，`/health` 200、`/ready` 的 `agfs/vectordb/embedding/ollama` 全 ok；VLM/摘要走本机 Magpie 的 `ais-deepseek/deepseek-v4.1-flash`，embedding 走 `127.0.0.1:19346` 的 `qwen3-embedding:0.6b`。
+本轮实测服务：`OpenViking 0.5.8`，`auth_mode=api_key`；`/health` 200、`/ready` 的 `agfs/vectordb/api_key_manager/embedding/ollama` 全 ok。数据 API 无凭据 401；`run.sh` 默认用 `~/.openviking-bot-memory/backend-api-key`（0600）读取适配器用户 key，也可以用 `OV_PILOT_API_KEY` 显式覆盖。VLM/摘要走本机 Magpie 的 `ais-deepseek/deepseek-v4.1-flash`，embedding 走 `127.0.0.1:19346` 的 `qwen3-embedding:0.6b`。
 
 ## 服务生命周期（本轮）
 
@@ -53,7 +54,7 @@
 | 2026-12-13T18:12:47Z | 为不可达对照执行 `stop.sh` 停掉 19345/19346，Pi 回合在无工具下拒绝猜测；随后 `start.sh` 恢复。 |
 | 2026-12-13T18:13Z | 恢复后复检 `/health` 200；新 pid 63810（OpenViking）/63790（Ollama）。 |
 
-服务**当前保持运行**。2026-12-14 起由并行负责常驻的 Pi 迁移为用户级 launchd（`local.openviking.pilot.ollama` / `local.openviking.pilot.server`，脚本在 `~/openviking-pilot/launchd/`；`~/openviking-pilot/status.sh` 查看），本接入只依赖 19345/19346 可达，不依赖具体启停方式。
+服务**当前保持运行**，并由用户级 launchd 常驻（`local.openviking.pilot.ollama` / `local.openviking.pilot.server`，脚本在 `~/openviking-pilot/launchd/`；`~/openviking-pilot/status.sh` 查看）。2026-12-14 起后端切到 `auth_mode=api_key`：ROOT key 在 `~/openviking-pilot/config/root-api-key`（0600），`ov.conf` 只写 `${OPENVIKING_ROOT_API_KEY}` 占位；launchd wrapper 启动前读取。无凭据数据 API 返回 401。
 
 ## 复跑
 
@@ -86,7 +87,7 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 | 场景 | 判定 | 本次实测 |
 | --- | --- | --- |
-| `preflight` | 健康、就绪、身份可读 | PASS，0.5.8 / dev |
+| `preflight` | 健康、就绪、身份可读 | PASS，0.5.8 / api_key（2026-12-14 复跑） |
 | `baseline` | run 作用域起于空 | PASS |
 | `ingest` | 默认 2 个样本（`--with-runbook` 加第 3 个）经 temp upload + `add_resource`，异步 task 完成，无队列错误 | PASS，24.3s |
 | `retrieval` | **新进程**（无会话/无本地缓存）用 `/search/find` 命中项目事实 | PASS，score 0.84，fresh process 0.2s |
@@ -127,12 +128,15 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 
 **已接入并验收；只做主动召回与经确认的显式写入，未做分组共享/自动摄入。**
 
-- 入口与设计见 [`bots/README.md`](bots/README.md)：每个 Bot 通过 Orca 的逐 Bot 工具注册拿到独立的 `bot-memory` MCP（4 个工具），适配器按能力令牌强制到 `viking://resources/orca-bot-memory/<bot-id>/`，不把 `19345/mcp` 的 28 个 dev ROOT 工具注册给 Bot。
+- 入口与设计见 [`bots/README.md`](bots/README.md)：每个 Bot 通过 Orca 的逐 Bot 工具注册拿到独立的 `bot-memory` MCP（4 个工具），适配器按能力令牌强制到 `viking://resources/orca-bot-memory/<bot-id>/`，不把后端 MCP 的 28 个工具注册给 Bot。适配器自身是用户级 launchd（`local.openviking.bot-memory`），从稳定路径运行。
 - 6/6 Bot 用真实新会话验证：本 Bot 合成事实可召回并引用 URI，另一个 Bot 的合成码字回答“不在我的记忆里”；直连适配器的 30 组跨 Bot 读取全部 `scope_denied`。
 - 主动召回在 Pi 和 Hermes 各一个 Bot 的无工具提示新会话里都触发了 `memory_find` → `memory_read`；使用规则写在 `SOUL.md`（`AGENTS.md` 会被 Orca 重写），隔离仍由适配器执行，规则不承担隔离。
-- 写入使用 `processing_mode=vectors_only`：验收的 14 个 `content_write` 任务全部 `semantic_status=skipped`、`Semantic.processed=0`，没有把记忆正文送到 VLM/摘要端点；没有 `session_commit`/`remember` 任务。
+- 写入使用 `processing_mode=vectors_only`：验收的 15 个 `content_write` 任务全部 `semantic_status=skipped`、`Semantic.processed=0`，没有把记忆正文送到 VLM/摘要端点；没有 `session_commit`/`remember` 任务。认证后另做了一次显式写入，仍为 `vectors_only` 并可检索/回读。
 - 既有 `pilot-synthetic` 与 `ov-pilot-pascal-skills` 资源保留；没有导入聊天记录，没有开启原始回合自动摄入。
-- 验收证据：`bots/artifacts/verification-20261213T191528Z.json` / `.md`（gitignore，本机）。回滚、备份与残余风险见 `bots/README.md`。
+- 后端认证：无凭据/错误凭据 401，适配器用户 key 200，ROOT key 仅用于 admin；ROOT 在 api_key 模式下不能访问 tenant data API。适配器使用既有 `default` 账号下的用户 key，避免换账号看到空 resources。
+- 常驻验收：适配器 `kill -9` 后 0.59s 自动恢复；OpenViking launchd 重启 5.75s 后 `/ready` 全 ok 且仍是 api_key。
+- 同 macOS 用户边界：0600 key 文件对同用户进程可读（实测 true）；后端认证保护网络客户端，不是同用户进程隔离。详见 `bots/README.md`。
+- 验收证据：`bots/artifacts/verification-20261213T193127Z.json` / `.md`（gitignore，本机）。回滚、备份与残余风险见 `bots/README.md`。
 
 ## 报告与清理
 

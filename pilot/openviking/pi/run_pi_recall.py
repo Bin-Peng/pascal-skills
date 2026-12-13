@@ -177,6 +177,18 @@ def main(argv: list[str] | None = None) -> int:
             "OV_PILOT_NAMESPACE": os.environ.get("OV_PILOT_NAMESPACE", ov.DEFAULT_NAMESPACE),
         }
     )
+    # Pi reads the bearer token from the environment, so the key is not written
+    # into the temporary mcp.json or the artifact directory.
+    api_key = os.environ.get("OV_PILOT_API_KEY", "")
+    if not api_key:
+        key_file = os.environ.get("OV_PILOT_API_KEY_FILE", "").strip()
+        if key_file:
+            try:
+                api_key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+            except OSError:
+                api_key = ""
+    if api_key:
+        env["OPENVIKING_API_KEY"] = api_key
     started = time.monotonic()
     timed_out = False
     try:

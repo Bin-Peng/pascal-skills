@@ -1,16 +1,18 @@
-# 逐 Bot OpenViking 记忆接入（主动召回 + 显式写入）
+# 逐 Bot OpenViking 记忆接入（API key + 强制作用域 + 常驻）
 
-本目录把 `pilot/openviking/` 的隔离试点推进到本机 6 个 Orca Bot：每个 Bot 通过 Orca 支持的逐 Bot 工具注册（`orca bot tools add`）拿到一个只属于自己的记忆 MCP，而不是共享 OpenViking 的原始 dev MCP。
+本目录把 `pilot/openviking/` 的隔离试点推进到本机 6 个 Orca Bot：每个 Bot 通过 Orca 支持的逐 Bot 工具注册（`orca bot tools add`）拿到一个只属于自己的记忆 MCP，而不是共享 OpenViking 的原始 MCP。后端已从 `auth_mode=dev` 切到官方 API key 认证；适配器作为常驻 LaunchAgent 运行。
 
 ## 结论
 
 - **6/6 已接入**：每个 Bot 新注册一个名为 `bot-memory` 的 MCP，只有 4 个工具：`memory_find`、`memory_read`、`memory_propose`、`memory_commit`。
+- **后端认证已启用**：OpenViking `auth_mode=api_key`，无凭据/错误凭据访问数据 API 返回 HTTP 401；ROOT key 只用于 admin，适配器用 `default` 账号下的 `bot-memory` 用户 key 访问数据。ROOT key 在 api_key 模式下被官方禁止访问 tenant data API。
 - **允许与拒绝都已用真实新会话验证**：6 个 Bot 各自在全新聊天里答出本 Bot 的合成事实，并对另一个 Bot 的合成码字回答“不在我的记忆里”；直接对适配器做 30 组跨 Bot 读取，全部 `scope_denied`。
 - **主动召回可用**：Pi 与 Hermes 各取一个 Bot，在问题完全没有提“记忆/工具”的新会话里，仍先调用 `memory_find` → `memory_read` 再回答。
 - **不是自动摄入**：适配器没有调用 `remember`、`session_commit` 或 `add_resource`；写入只来自用户确认后的 `memory_propose` → `memory_commit(confirmed=true)`。
-- **不把原始全权限 MCP 给 Bot**：`19345/mcp` 的 28 个 dev ROOT 工具没有注册给任何 Bot；每个 Bot 的工具配置里只有 `bot-memory`（个别 Bot 另有既有的其他工具，与本接入无关）。
-- **外部摘要端点**：所有记忆写入使用 `processing_mode=vectors_only`，OpenViking 任务记录为 `semantic_status=skipped`、`Semantic.processed=0`；14/14 个验收写入均如此。没有把记忆正文送去做 VLM/摘要。
-- **既有记忆保留**：`viking://resources/pilot-synthetic` 与 `viking://resources/ov-pilot-pascal-skills` 原样存在；本接入只写 `viking://resources/orca-bot-memory/<bot-id>/`。
+- **不把原始全权限 MCP 给 Bot**：`19345/mcp` 的 28 个工具没有注册给任何 Bot；每个 Bot 的工具配置里只有 `bot-memory`（个别 Bot 另有既有的其他工具，与本接入无关）。
+- **外部摘要端点**：所有记忆写入使用 `processing_mode=vectors_only`，OpenViking 任务记录为 `semantic_status=skipped`、`Semantic.processed=0`；验收的 15/15 个写入均如此。没有把记忆正文送去做 VLM/摘要。
+- **既有记忆保留**：`viking://resources/pilot-synthetic` 与 `viking://resources/ov-pilot-pascal-skills` 仍可读；本接入只写 `viking://resources/orca-bot-memory/<bot-id>/`。
+- **常驻**：OpenViking 服务与 memory 适配器都由用户级 launchd 管理；适配器从稳定路径 `~/.openviking-bot-memory/app/memory_adapter.py` 运行，`kill -9` 后自动恢复。
 - **未做**：Bot 分组共享、ACL 共享、聊天记录导入、原始回合自动摄入。都保持后置。
 
 ## 本机 Bot 与运行时（验收时）
@@ -32,41 +34,68 @@ Orca 1.4.305。实际 Bot 名称、UUID、聊天数与逐 Bot 映射只留在本
 Orca Bot chat
   └─ Orca per-bot MCP (bot-memory, Streamable HTTP)
        └─ http://127.0.0.1:19347/mcp/<capability-token>
-            └─ memory_adapter.py
+            └─ memory_adapter.py  (LaunchAgent local.openviking.bot-memory)
                  ├─ token → exactly one bot id + one scope (server-side map)
                  ├─ forced target_uri = viking://resources/orca-bot-memory/<bot-id>
-                 └─ OpenViking REST (127.0.0.1:19345, held only by the adapter)
+                 └─ OpenViking REST 127.0.0.1:19345
+                      └─ X-API-Key from ~/.openviking-bot-memory/backend-api-key
 ```
+
+### 后端认证
+
+- `~/openviking-pilot/config/ov.conf` 中：
+  - `server.auth_mode = "api_key"`
+  - `server.root_api_key = "${OPENVIKING_ROOT_API_KEY}"`（不是明文）
+- `~/openviking-pilot/config/root-api-key`（mode 0600）保存 ROOT key；launchd wrapper 与 `start.sh` 在启动前读取并导出环境变量，不把 key 写进 plist 或命令行。
+- ROOT key 只能用于 `/api/v1/admin/*`、`/api/v1/tasks` 等管理接口；OpenViking 明确拒绝 ROOT 访问 tenant data API。
+- 适配器使用 `default` 账号下 `bot-memory` 用户的 API key（`~/.openviking-bot-memory/backend-api-key`，mode 0600）。选 `default` 是因为既有数据在 `data/viking/default/resources`；换新账号会看到空的 resources。
+- `setup_api_key.py` 用 ROOT key 创建/轮换该用户 key，写 0600 文件，并测试既有资源可读；不打印 key。
+
+### 启用/复现 API key（当前已启用）
+
+1. 生成 ROOT key 到 `~/openviking-pilot/config/root-api-key`，mode 0600（不打印值）。
+2. `config/ov.conf` 写 `server.auth_mode="api_key"` 与 `server.root_api_key="${OPENVIKING_ROOT_API_KEY}"`。
+3. `launchd/openviking-run.sh` 与 `start.sh` 启动前检查 key 文件 mode 0600/0400 并导出 `OPENVIKING_ROOT_API_KEY`；plist 不含 key。
+4. `launchctl kickstart -k gui/$(id -u)/local.openviking.pilot.server`，确认 `/ready` 的 `api_key_manager=ok`、无凭据数据 API 401。
+5. `~/openviking-pilot/venv/bin/python bots/setup_api_key.py` 创建/轮换 `default/bot-memory` 用户 key，写 `~/.openviking-bot-memory/backend-api-key`，并自动重启适配器 LaunchAgent。
+6. 不要用 ROOT key 做数据 API：OpenViking 在 api_key 模式下会以 403 拒绝 ROOT 访问 tenant data API。
+
+### 作用域与工具
 
 - **作用域不是客户端参数**：四个工具都不接受 scope/user/peer/target。`memory_find` 的 `target_uri` 由适配器填入；`memory_read` 只接受本作用域前缀内的 URI；跨作用域、`..`、编码绕过、反斜杠都返回 `scope_denied`。
 - **能力令牌**：每个 Bot 一个 32 字节随机令牌，放在注册 URL 的路径里。适配器只存 SHA-256，`tokens.json` 存原值（mode 0600）。未知/旧令牌返回 401；`provision.py rotate` 会轮换并实测旧地址 401、新地址 200。
 - **不依赖提示词/peer 名/过滤结果**：隔离在适配器进程内按令牌完成；`SOUL.md` 只负责告诉 Bot 何时调用工具，不承担隔离。
-- **不暴露原始 MCP**：Bot 的 `bot-tools.json` 里没有 `19345/mcp`；适配器自身调用 OpenViking REST，不把 dev ROOT 端点作为工具暴露。
+- **不暴露原始 MCP**：Bot 的 `bot-tools.json` 里没有 `19345/mcp`；适配器自身调用 OpenViking REST，不把后端工具暴露给 Bot。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `memory_adapter.py` | MCP 适配器：令牌鉴权、强制作用域、4 个工具、两步确认写入、`vectors_only`。 |
+| `memory_adapter.py` | MCP 适配器：令牌鉴权、强制作用域、4 个工具、两步确认写入、`vectors_only`、后端 API key。 |
 | `provision.py` | 逐 Bot 生成令牌、备份旧 `bot-tools.json`、调用 `orca bot tools add/rm`、轮换、回滚。 |
 | `agent_rules.py` | 在 `SOUL.md` 追加/移除“何时用记忆工具”的使用规则；Orca 会重写 `AGENTS.md`，所以规则不写那里。 |
-| `run.sh` / `stop.sh` / `status.sh` | 适配器启停与健康检查。 |
-| `seed.py` | 给每个 Bot 的独立作用域种入一条合成事实和一个合成码字，生成本地验收矩阵。 |
-| `verify.py` | 直连适配器 + 真实 Orca 会话 + OpenViking 任务的合成验收，输出脱敏 JSON/Markdown。 |
+| `setup_api_key.py` | 用 ROOT key 创建/轮换适配器的 `default/bot-memory` 用户 key，写 0600 文件并验证。 |
+| `run.sh` / `stop.sh` / `status.sh` | 适配器手动启停与健康检查；launchd 在场时会提示改用 launchctl。 |
+| `install-adapter-launchd.sh` / `uninstall-adapter-launchd.sh` | 把适配器安装到稳定路径并由用户 launchd 常驻，或卸载。 |
+| `rollback-auth.sh` | 从 `backups/<stamp>-auth` 恢复 dev 配置与旧启动脚本；默认 dry-run。 |
+| `seed.py` | 给每个 Bot 的独立作用域种入合成事实和码字，生成本地验收矩阵。 |
+| `verify.py` | 直连适配器 + 真实 Orca 会话 + 后端认证/launchd/任务状态的合成验收，输出脱敏 JSON/Markdown。 |
 | `config.example.json` | 配置形状示例，只含占位符。 |
-| `tests/` | 离线单元测试（15 项，不需要 OpenViking/Orca）。 |
+| `tests/` | 离线单元测试（16 项，不需要 OpenViking/Orca）。 |
 
 运行时数据（不在仓库）：
 
 ```text
 ~/.openviking-bot-memory/
-├── config.json          # 令牌哈希 + bot/scope 映射，mode 0600
+├── config.json          # 令牌哈希 + bot/scope 映射 + api_key_file 路径，mode 0600
 ├── tokens.json          # 原始能力令牌，mode 0600
+├── backend-api-key      # 适配器后端 API key，mode 0600
+├── app/memory_adapter.py# launchd 运行的稳定副本
 ├── manifest-*.json      # 每次注册/备份记录
 ├── rotations.json       # 轮换记录（只有哈希与 HTTP 状态）
-├── backups/             # 改动前的 bot-tools.json / SOUL.md
-├── logs/adapter.log
-└── run/adapter.pid
+├── backups/             # bot-tools.json / SOUL.md / 认证前配置 / key 轮换
+├── logs/                # 适配器与 launchd 日志
+└── run/adapter.pid      # 仅手动 nohup 模式使用
 ```
 
 ## 复跑
@@ -83,30 +112,41 @@ cd pilot/openviking
 # 2) 首次/增量注册：写 config/tokens + 备份 + orca bot tools add
 ~/openviking-pilot/venv/bin/python bots/provision.py apply
 
-# 3) 适配器启停
-./bots/run.sh
+# 3) 适配器常驻（推荐）
+./bots/install-adapter-launchd.sh
 ./bots/status.sh
-./bots/stop.sh
+
+#    手动模式（不装 launchd 时）
+# ./bots/run.sh
+# ./bots/stop.sh
 
 # 4) 使用规则（SOUL.md，带备份）
 python3 bots/agent_rules.py plan
 python3 bots/agent_rules.py apply
 python3 bots/agent_rules.py rollback
 
-# 5) 种合成事实与码字，再做验收（会连 OpenViking + 读 Orca 会话；输出到 bots/artifacts/）
+# 5) 后端 key（服务已是 api_key 模式时）
+~/openviking-pilot/venv/bin/python bots/setup_api_key.py --check
+# 轮换 key 后适配器会被 launchd 自动重启：
+~/openviking-pilot/venv/bin/python bots/setup_api_key.py
+
+# 6) 合成验收（会连 OpenViking + 读 Orca 会话；输出到 bots/artifacts/）
 ~/openviking-pilot/venv/bin/python bots/seed.py
 ~/openviking-pilot/venv/bin/python bots/verify.py
 
-# 6) 轮换单个 Bot 的令牌，并验证旧地址失效
+# 7) 轮换单个 Bot 的能力令牌，并验证旧地址失效
 ~/openviking-pilot/venv/bin/python bots/provision.py rotate --bot '<bot-name-or-id>'
 ```
 
-## 验收证据（2026-12-13T19:13Z）
+## 验收证据（2026-12-13T19:24Z）
 
-- `pilot/openviking/bots/artifacts/verification-20261213T191528Z.json`
-- `pilot/openviking/bots/artifacts/verification-20261213T191528Z.md`
+- `pilot/openviking/bots/artifacts/verification-20261213T193127Z.json`
+- `pilot/openviking/bots/artifacts/verification-20261213T193127Z.md`
+- `pilot/openviking/bots/artifacts/adapter-launchd-recovery.json`
+- `pilot/openviking/bots/artifacts/service-restart.json`
+- `pilot/openviking/bots/artifacts/post-auth-write.json`
 
-要点：
+要点（25 项检查全部 PASS）：
 
 | 检查 | 结果 |
 | --- | --- |
@@ -115,32 +155,51 @@ python3 bots/agent_rules.py rollback
 | 30 组跨 Bot 读取 | 全部 `scope_denied` |
 | 跨 Bot `memory_find` 返回的 URI 全部落在本 Bot 作用域，且不含对方码字 | PASS |
 | 用 B 的令牌提交 A 的 proposal | `proposal_error`，未写入 |
-| 无效令牌 | HTTP 401 |
-| 14 个记忆写入 | 14 个 `semantic_status=skipped`，`Semantic.processed=0` |
+| 无效能力令牌 | HTTP 401 |
+| 15 个记忆写入 | 15 个 `semantic_status=skipped`，`Semantic.processed=0` |
 | `session_commit` 任务 | 0 |
-| 既有资源 `pilot-synthetic` / `ov-pilot-pascal-skills` | 保留 |
-| 每个 Bot 只注册 `bot-memory`（无原始 OpenViking MCP） | PASS |
+| 既有资源 `pilot-synthetic` / `ov-pilot-pascal-skills` | 保留，HTTP 200 |
+| 每个 Bot 只注册 `bot-memory` | PASS |
 | 6 个真实新会话：本 Bot 事实 + 跨 Bot 否认 | 6/6 PASS |
 | 无工具提示的主动召回（Pi / Hermes 各一个） | 2/2 PASS |
-| 旧令牌 URL | 401（新地址 200） |
+| 旧能力令牌 URL | 401（新地址 200） |
+| 后端无凭据 / 错误凭据 | 401 / 401 |
+| 适配器后端 key | 200；ROOT admin 200 |
+| OpenViking `/ready` | agfs/vectordb/api_key_manager/embedding/ollama 全 ok |
+| 适配器 launchd 退出自恢复 | pid 变化，0.59s 恢复 |
+| OpenViking launchd 重启 | pid 变化，5.75s 恢复，api_key 保持 |
+| 认证后显式写入 | written，semantic skipped，可检索并回读新值 |
+| key 文件 mode / 仓库中凭据 | 0600 / 0 |
 
 6 个真实新会话的会话 ID、工具调用与回答摘要在本机脱敏 evidence JSON 里；公开文档不复述本机 Bot 名与会话 ID。
 
 ## 回滚（保留旧配置）
 
-所有改动都有备份，按相反顺序执行：
+所有改动都有备份。顺序按需要选择：
+
+### 回滚后端认证（本次新增）
 
 ```bash
 cd pilot/openviking
 
-# 1) 移除 SOUL 使用规则（保留备份）
-python3 bots/agent_rules.py rollback
+# 先看将恢复哪些文件，不改动
+./bots/rollback-auth.sh
 
-# 2) 移除 bot-memory 并恢复各 Bot 原 bot-tools.json
-~/openviking-pilot/venv/bin/python bots/provision.py rollback
+# 执行：恢复 auth_mode=dev 的 ov.conf、启动脚本、launchd plist；
+# 重启服务与适配器；把 root/backend key 移到备份目录
+./bots/rollback-auth.sh --apply
+```
 
-# 3) 停适配器
-./bots/stop.sh
+备份目录：`~/.openviking-bot-memory/backups/<stamp>-auth/`。认证前文件包括 `ov.conf`、`openviking-run.sh`、`start.sh`、`status.sh`、两个 launchd plist、适配器 `config.json`。回滚不删除既有资源或账号数据。
+
+### 回滚逐 Bot 接入（原有）
+
+```bash
+cd pilot/openviking
+python3 bots/agent_rules.py rollback          # 移除 SOUL 使用规则，保留备份
+~/openviking-pilot/venv/bin/python bots/provision.py rollback  # 移除 bot-memory 并恢复旧 bot-tools.json
+./bots/uninstall-adapter-launchd.sh           # 移除适配器 LaunchAgent
+./bots/stop.sh                                # 若仍在手动模式
 ```
 
 `provision.py rollback` 的行为：
@@ -153,15 +212,13 @@ python3 bots/agent_rules.py rollback
 
 `agent_rules.py rollback` 只删除带 `<!-- ov-bot-memory:begin/end -->` 的块，不动 SOUL 其他内容；备份在 `~/.openviking-bot-memory/backups/*-soul/`。
 
-服务本身（19345/19346）由另一个 Pi 用 launchd 管理，本接入没有改它的配置；回滚本接入不需要动服务。
+## 本地信任边界（实测）
 
-## 边界与残余风险
-
-1. **适配器是强制前置作用域，不是 OpenViking 租户权限**：OpenViking 仍是 `auth_mode=dev`（只监听环回），适配器内部以 dev ROOT 访问。Bot 如果主动用 `curl 127.0.0.1:19345` 并知道路径，理论上可以绕过适配器读到其他作用域。正常工具路径已被强制作用域；要堵住“有 shell 的 Bot 主动直连”，需要把服务切到 `api_key` 并为每个 Bot 建 user key + ACL，或每个 Bot 独立 OpenViking 实例。前者要改服务端配置，按任务要求应先和协调/另一 Pi 对齐，不在本次擅自做。
-2. **同一 macOS 用户**：Bot 之间共享用户身份，能读到彼此的 `bot-tools.json` 与 `tokens.json`（都是 0600）。令牌只授予自己的作用域，但不能防同用户主动窃取令牌。真正的硬隔离需要不同 OS 用户或服务端身份。
-3. **适配器当前是 nohup 进程**，不是 launchd；机器重启后需要 `./bots/run.sh`。服务本身由另一 Pi 的 launchd 常驻。
-4. **合成事实仍保留在各 Bot 作用域**（都带 `SYNTHETIC-ONLY`），便于复验；没有导入聊天记录，也没有开启原始回合摄入。若要清空，可在确认后按作用域删除。
-5. **分组共享后置**：没有设置 ACL、分组或跨 Bot 共享。
+- **已实现**：后端 API key 阻止无凭据/错误凭据的网络调用；ROOT key 与适配器用户 key 分离；所有 key 文件 mode 0600；key 不在命令行、plist、报告或 Git 中；`verify.py` 扫描仓库，凭据文件数 0。
+- **限制**：服务、适配器、Bot 都运行在同一个 macOS 用户下。任何同用户进程（包括有 shell 的 Bot）都能读取 0600 的 `root-api-key` 与 `backend-api-key`，也能读取彼此的 `tokens.json`、`bot-tools.json`。API key 只保护“没有凭据的网络客户端”，不是同用户进程隔离。
+- **实测**：`verify.py` 记录 `same_user_can_read_adapter_key=true`、`same_user_can_read_root_key=true`；这是有意测量的边界，不是漏洞报告遗漏。
+- **要变成硬隔离**：需要把适配器放到不同 OS 用户/沙箱，或用只允许特定签名程序访问的 Keychain/secret broker，并限制 Bot 的 shell。当前不满足“同用户恶意 Bot”场景；正常工具路径仍由适配器按 token 作用域隔离。
+- **后端 key 的权限**：适配器的 `default/bot-memory` 是账号 admin，且 shared resources 默认 ACL 为 `user:*` manage，所以该 key 能访问整个 shared resources；它只被适配器持有。若要更小权限，需为每个 Bot 单独后端 key + ACL，属于后续工作。
 
 ## 为什么不用 Hermes 的 OpenViking 插件
 

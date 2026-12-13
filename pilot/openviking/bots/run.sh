@@ -14,6 +14,14 @@ PORT="${OV_BOT_MEMORY_PORT:-19347}"
 mkdir -p "$HOME_DIR"/{logs,run}
 chmod 700 "$HOME_DIR" 2>/dev/null || true
 
+LABEL="local.openviking.bot-memory"
+if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+  echo "adapter: managed by launchd ($LABEL); use launchctl kickstart -k instead"
+  curl -s --max-time 2 "http://$HOST:$PORT/health" || true
+  echo
+  exit 0
+fi
+
 if [ ! -f "$CONFIG" ]; then
   echo "ERROR: adapter config not found: $CONFIG" >&2
   echo "Run: python3 $ROOT/provision.py apply" >&2

@@ -330,7 +330,11 @@ def cmd_apply(args: argparse.Namespace) -> int:
     config = {
         "version": 1,
         "listen": {"host": "127.0.0.1", "port": 19347},
-        "openviking": {"base_url": "http://127.0.0.1:19345", "timeout_seconds": 8},
+        "openviking": {
+            "base_url": "http://127.0.0.1:19345",
+            "timeout_seconds": 8,
+            "api_key_file": str(args.home / "backend-api-key"),
+        },
         "defaults": {
             "limit": 6,
             "max_content_chars": 8000,
@@ -523,15 +527,37 @@ def _mcp_initialize_status(url: str, timeout: float = 5.0) -> int | None:
 
 def _restart_adapter(home: Path, config: Path) -> None:
     import subprocess
+    import time
 
-    root = Path(__file__).resolve().parent
+    label = "local.openviking.bot-memory"
+    uid = os.getuid()
+    launchd = subprocess.run(
+        ["launchctl", "print", f"gui/{uid}/{label}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
     env = dict(os.environ)
     env["OV_BOT_MEMORY_HOME"] = str(home)
     env["OV_BOT_MEMORY_CONFIG"] = str(config)
-    subprocess.run([str(root / "stop.sh")], env=env, check=False, capture_output=True, text=True)
-    proc = subprocess.run([str(root / "run.sh")], env=env, check=False, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise SystemExit(f"adapter restart failed: {sanitize(proc.stderr or proc.stdout, [])[:500]}")
+    if launchd.returncode == 0:
+        subprocess.run(
+            ["launchctl", "kickstart", "-k", f"gui/{uid}/{label}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        root = Path(__file__).resolve().parent
+        subprocess.run([str(root / "stop.sh")], env=env, check=False, capture_output=True, text=True)
+        proc = subprocess.run([str(root / "run.sh")], env=env, check=False, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise SystemExit(f"adapter restart failed: {sanitize(proc.stderr or proc.stdout, [])[:500]}")
+    for _ in range(40):
+        if adapter_health(config).get("status") == "ok":
+            return
+        time.sleep(0.25)
+    raise SystemExit("adapter did not become healthy after restart")
 
 
 def cmd_rotate(args: argparse.Namespace) -> int:

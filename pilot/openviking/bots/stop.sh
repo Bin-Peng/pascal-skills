@@ -6,6 +6,12 @@ HOME_DIR="${OV_BOT_MEMORY_HOME:-$HOME/.openviking-bot-memory}"
 PID_FILE="$HOME_DIR/run/adapter.pid"
 PORT="${OV_BOT_MEMORY_PORT:-19347}"
 
+LABEL="local.openviking.bot-memory"
+if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+  echo "adapter: managed by launchd ($LABEL); use uninstall-adapter-launchd.sh to remove it" >&2
+  exit 1
+fi
+
 if [ ! -f "$PID_FILE" ]; then
   echo "adapter: no pid file"
   exit 0

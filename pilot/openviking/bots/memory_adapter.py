@@ -32,6 +32,7 @@ import logging
 import os
 import re
 import secrets
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -44,7 +45,7 @@ from urllib import request as urlrequest
 
 from mcp.server.fastmcp import FastMCP
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SCOPE_ROOT = "viking://resources/orca-bot-memory"
 BOT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43,64}$")
@@ -144,6 +145,7 @@ class AdapterConfig:
     max_read_chars: int
     proposal_ttl_seconds: int
     principals: tuple[Principal, ...]
+    api_key: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -152,9 +154,12 @@ class AdapterConfig:
 
 
 class OpenVikingClient:
-    def __init__(self, base_url: str, timeout_seconds: float = 8.0) -> None:
+    def __init__(
+        self, base_url: str, timeout_seconds: float = 8.0, api_key: str | None = None
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self.api_key = api_key
 
     def _call(
         self,
@@ -169,16 +174,14 @@ class OpenVikingClient:
         if query:
             url += "?" + urlparse.urlencode(query, doseq=True)
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        req = urlrequest.Request(
-            url,
-            data=data,
-            method=method,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": f"orca-bot-memory/{VERSION}",
-            },
-        )
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": f"orca-bot-memory/{VERSION}",
+        }
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
+        req = urlrequest.Request(url, data=data, method=method, headers=headers)
         try:
             with urlrequest.urlopen(req, timeout=timeout_seconds or self.timeout_seconds) as resp:
                 raw = resp.read()
@@ -705,6 +708,26 @@ def load_config(path: Path) -> AdapterConfig:
     if not (0.5 <= timeout_seconds <= 60):
         raise ConfigError("openviking.timeout_seconds must be between 0.5 and 60")
 
+    api_key: str | None = None
+    api_key_file = ov.get("api_key_file")
+    if api_key_file:
+        key_path = Path(str(api_key_file)).expanduser()
+        if not key_path.is_absolute():
+            key_path = (path.parent / key_path).resolve()
+        if not key_path.is_file():
+            raise ConfigError(f"openviking.api_key_file is not readable: {key_path}")
+        mode = stat.S_IMODE(key_path.stat().st_mode)
+        if mode & 0o077:
+            raise ConfigError(
+                f"openviking.api_key_file must be mode 0600 (or 0400), got {oct(mode)}"
+            )
+        try:
+            api_key = key_path.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ConfigError(f"cannot read openviking.api_key_file: {key_path}") from exc
+        if len(api_key) < 16 or any(ch.isspace() for ch in api_key):
+            raise ConfigError("openviking.api_key_file must contain one non-whitespace key")
+
     defaults = raw.get("defaults") or {}
     default_limit = int(defaults.get("limit") or 6)
     max_content_chars = int(defaults.get("max_content_chars") or 8000)
@@ -754,6 +777,7 @@ def load_config(path: Path) -> AdapterConfig:
         max_read_chars=max_read_chars,
         proposal_ttl_seconds=proposal_ttl_seconds,
         principals=tuple(principals),
+        api_key=api_key,
     )
 
 
@@ -777,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.port:
         config = AdapterConfig(**{**config.__dict__, "port": int(args.port)})
 
-    client = OpenVikingClient(config.base_url, config.timeout_seconds)
+    client = OpenVikingClient(config.base_url, config.timeout_seconds, config.api_key)
     app = TokenScopedApp(MCP.streamable_http_app(), config, client)
     logger.info(
         "adapter=%s listen=%s:%d openviking=%s principals=%d",

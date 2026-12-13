@@ -4,6 +4,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# After the API-key migration, live commands can use the adapter's data key
+# without exporting it on the command line. An explicit OV_PILOT_API_KEY wins.
+if [ -z "${OV_PILOT_API_KEY:-}" ] && [ -z "${OV_PILOT_API_KEY_FILE:-}" ]; then
+  default_key_file="$HOME/.openviking-bot-memory/backend-api-key"
+  if [ -r "$default_key_file" ]; then
+    export OV_PILOT_API_KEY_FILE="$default_key_file"
+  fi
+fi
+
 command="${1:-offline}"
 case "$command" in
   offline)

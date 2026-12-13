@@ -217,6 +217,39 @@ class AuthTests(unittest.TestCase):
             with self.assertRaises(adapter.ConfigError):
                 adapter.load_config(path)
 
+    def test_config_loads_0600_api_key_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key = root / "backend-api-key"
+            key.write_text("A" * 64 + "\n", encoding="utf-8")
+            key.chmod(0o600)
+            path = root / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "listen": {"host": "127.0.0.1", "port": 19347},
+                        "openviking": {
+                            "base_url": "http://127.0.0.1:19345",
+                            "api_key_file": str(key),
+                        },
+                        "principals": [
+                            {
+                                "bot_id": BOT_A,
+                                "name": "A",
+                                "scope": adapter._scope_for_bot(BOT_A),
+                                "token_sha256": adapter._sha256_hex(TOKEN_A),
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            config = adapter.load_config(path)
+            self.assertEqual(config.api_key, "A" * 64)
+            key.chmod(0o644)
+            with self.assertRaises(adapter.ConfigError):
+                adapter.load_config(path)
+
     def test_config_rejects_scope_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"

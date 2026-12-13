@@ -10,11 +10,19 @@ HOST="${OV_BOT_MEMORY_HOST:-127.0.0.1}"
 PORT="${OV_BOT_MEMORY_PORT:-19347}"
 PYTHON="${OV_BOT_MEMORY_PYTHON:-$HOME/openviking-pilot/venv/bin/python}"
 
+echo "== adapter launchd =="
+LABEL="local.openviking.bot-memory"
+if launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -q 'state = running'; then
+  echo "$LABEL: running"
+  launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E 'pid = |runs = |last exit code' | head -4
+else
+  echo "$LABEL: not running"
+fi
 echo "== adapter process =="
 if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-  echo "running (pid $(cat "$PID_FILE"))"
+  echo "nohup running (pid $(cat "$PID_FILE"))"
 else
-  echo "not running"
+  echo "nohup not running"
 fi
 echo "== adapter health =="
 curl -s --max-time 2 "http://$HOST:$PORT/health" || true

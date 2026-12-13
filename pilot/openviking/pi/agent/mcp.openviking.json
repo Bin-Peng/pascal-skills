@@ -4,6 +4,9 @@
     "openviking": {
       "url": "http://127.0.0.1:19345/mcp",
       "description": "Loopback OpenViking pilot; read-only synthetic recall only",
+      "headers": {
+        "Authorization": "Bearer ${OPENVIKING_API_KEY}"
+      },
       "exposure": "direct",
       "toolExposure": {
         "find": "direct",

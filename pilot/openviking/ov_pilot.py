@@ -11,6 +11,9 @@ Environment contract (all optional):
   OV_PILOT_ENABLED   "1" enables the pilot; anything else (or unset) disables it.
   OV_PILOT_BASE_URL  default http://127.0.0.1:19345
   OV_PILOT_API_KEY   optional API key (never logged)
+  OV_PILOT_API_KEY_FILE
+                     optional path to a 0600 API key file; used only when
+                     OV_PILOT_API_KEY is empty (never logged)
   OV_PILOT_NAMESPACE default ov-pilot-pascal-skills
   OV_PILOT_TIMEOUT   per-request timeout in seconds, default 5
 """
@@ -104,6 +107,13 @@ class PilotClient:
         self.namespace = namespace or os.environ.get("OV_PILOT_NAMESPACE") or DEFAULT_NAMESPACE
         self.namespace = self.namespace.strip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("OV_PILOT_API_KEY", "")
+        if not self.api_key:
+            key_file = os.environ.get("OV_PILOT_API_KEY_FILE", "").strip()
+            if key_file:
+                try:
+                    self.api_key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+                except OSError:
+                    self.api_key = ""
         self.timeout = float(timeout or os.environ.get("OV_PILOT_TIMEOUT") or 5)
         self.fixture_root = Path(fixture_root).resolve() if fixture_root else FIXTURE_ROOT
         self.run_id = run_id or new_run_id()

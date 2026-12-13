@@ -6,7 +6,8 @@
   },
   "openviking": {
     "base_url": "http://127.0.0.1:19345",
-    "timeout_seconds": 8
+    "timeout_seconds": 8,
+    "api_key_file": "~/.openviking-bot-memory/backend-api-key"
   },
   "defaults": {
     "limit": 6,
