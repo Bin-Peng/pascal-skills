@@ -100,5 +100,78 @@ def lint(w: Path, *extra: str) -> subprocess.CompletedProcess:
     return run([str(PACK / "scripts" / "lint_content.py"), "--vault", str(w), *extra])
 
 
+# --------------------------------------------------- 升级 fixture（S7/S8 共用）
+
+DROPPED_PARTITION = "raw/AIHome/Cron-Tasks"
+
+
+def make_old_pack(old_dir: Path, *, version: str = "1.9.0",
+                  drop: str = DROPPED_PARTITION) -> Path:
+    """复制权威包 → 降版本 + 清单少一个分区 + 重算锁（等价于「上一发布版本」）。"""
+    import shutil
+    if old_dir.exists():
+        shutil.rmtree(old_dir, ignore_errors=True)
+    shutil.copytree(PACK, old_dir, ignore=shutil.ignore_patterns("__pycache__", ".git"))
+    mpath = old_dir / "default-manifest.json"
+    m = json.loads(mpath.read_text(encoding="utf-8"))
+    m["skill_version"] = version
+    m["directories"] = [d for d in m["directories"] if d["path"] != drop]
+    mpath.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    run([str(old_dir / "scripts" / "pack_tool.py"), "lock", "--dir", str(old_dir)])
+    return old_dir
+
+
+def build_old_vault(root: Path, *, old_pack: Path, version: str = "1.9.0",
+                    drop: str = DROPPED_PARTITION, commit: bool = True) -> Path:
+    """用旧包装出一个「停在旧版本」的库：声明=旧版、副本=旧版、缺新分区。"""
+    import shutil
+    w = root / "W"
+    run([str(old_pack / "scripts" / "create_vault.py"), "--vault", str(w),
+         "--version", version, "--with-snapshot"])
+    shutil.rmtree(w / drop, ignore_errors=True)
+    git(w, "init", "-q")
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", "old vault")
+    run([str(old_pack / "scripts" / "maintenance.py"), "install", "--vault", str(w),
+         "--source", str(old_pack)])
+    git(w, "add", "-A")
+    git(w, "commit", "-qm", "install old runtime copy")
+    return w
+
+
+def init_er(er: Path) -> Path:
+    """把证据根预先建成 git 仓库（等价于「之前跑过 apply」）。
+
+    所有者侧要往 `<ER>/<vid>/` 写令牌/撤销记录，而规格 §2/§6 + B2 规定
+    「ER 一旦存在必须是 git 仓库」，否则 plan/apply/upgrade 一律 2。
+    """
+    er = Path(er)
+    er.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(er)], capture_output=True)
+    subprocess.run(["git", "-C", str(er), "-c", "user.name=wikipara-evidence",
+                    "-c", "user.email=wikipara@localhost", "commit", "--allow-empty",
+                    "-qm", "init evidence root"], capture_output=True)
+    return er
+
+
+def upgrade_cli(pack: Path, mode: str, w: Path, er: Path, *extra: str):
+    """mode ∈ {check, approve, repair}；approve/repair 的第一个 extra 是令牌路径。
+
+    CLI 形态按规格 §6：`upgrade --vault W --evidence-root ER --approve <token>`。
+    """
+    argv = [str(pack / "scripts" / "maintenance.py"), "upgrade",
+            "--vault", str(w), "--evidence-root", str(er)]
+    if mode == "check":
+        argv.append("--check")
+        argv += list(extra)
+    elif mode == "approve":
+        argv += ["--approve", str(extra[0])] + list(extra[1:])
+    elif mode == "repair":
+        argv += ["--repair", "--approve", str(extra[0])] + list(extra[1:])
+    else:
+        raise AssertionError(f"unknown upgrade mode {mode}")
+    return run(argv)
+
+
 def manifest() -> dict:
     return json.loads((PACK / "default-manifest.json").read_text(encoding="utf-8"))

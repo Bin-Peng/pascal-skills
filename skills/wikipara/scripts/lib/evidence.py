@@ -106,8 +106,11 @@ def commit_root(ctx, message: str, written: "list[str]") -> None:
     if not rel:
         return
     _git(ctx.er, "add", "--", *rel)
+    staged = _git(ctx.er, "diff", "--cached", "--quiet", check=False)
+    if staged.returncode == 0:
+        return          # 无变化可提交：证据已在库里（重复 --check 的常态），不算失败
     proc = _git(ctx.er, "commit", "-qm", message, check=False)
-    if proc.returncode != 0 and "nothing to commit" not in (proc.stdout + proc.stderr):
+    if proc.returncode != 0:
         raise Failed("evidence_git_failed",
                      f"git commit: {(proc.stderr or proc.stdout).strip()}")
 

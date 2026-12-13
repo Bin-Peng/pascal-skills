@@ -101,6 +101,7 @@ class _RecordCtx:
         self.vid = vid
         self.head_before = record.get("head_before")
         self.run_id = record.get("run_id")
+        self.record_kind = record.get("kind")      # upgrade → upgrade-<run_id>.json
         self.record_paths: "list[str]" = []
 
 

@@ -20,3 +20,18 @@ lint 五主题，`applies_to:` / `normative:` / `spec_refs:` 三标记，总额 
   对 verify/rollback 的处理思路）。
 - 运行时副本只读位：文件 444、目录 555；解锁只有 `skillpack.chmod_writable`
   一个入口（install 重装、upgrade 换代、rollback 恢复副本前）。
+
+## S8 已定口径（升级与令牌；S9 收口时迁进正式规则文件）
+
+- **令牌只能由库所有者写**（规格 §15.1/§15.5）：`upgrade-approval-<from>-to-<to>.json`
+  与 `upgrade-revocations.json` 由所有者/协调者侧产出；`lib/upgrade.py` 只读它们，
+  skill 的 CLI 也不提供任何 mint/issue/sign 子命令——**执行者不得自签**是硬要求，
+  生产代码里不存在这条通路（`tests/unit/test_token.py::NoSelfMinting` 钉住）。
+  验收测试用 `tests/unit/_owner.py` 模拟所有者签发，仅测试侧存在。
+- `--check` 库内零写入，只写库外影响清单；`--approve` 只做清单列出的变更
+  （建目录、补 index、重写声明、换代副本）；`--repair` 只重写声明 + 换代副本，
+  令牌若配了含目录变更的清单一律 2（要结构迁移就走 `--approve`）。
+- 令牌校验顺序与 B7 降级链见 `lib/upgrade.py` 文档串；一律解析后比较时间，
+  禁止字符串比较（规格 §8.4）。
+- 升级记录命名 `upgrade-<run_id>.json`、清单命名 `upgrade-impact-<impact_hash>.json`；
+  两者都不计入连续失败挂起（规格 §8.4 排除）。

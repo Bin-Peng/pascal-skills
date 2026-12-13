@@ -92,10 +92,11 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("upgrade", help="目录迁移：--check / --approve / --repair（必须从权威源执行）")
     add_vault(u)
     u.add_argument("--evidence-root", required=True)
-    g = u.add_mutually_exclusive_group(required=True)
-    g.add_argument("--check", action="store_true")
-    g.add_argument("--approve", metavar="TOKEN", default=None)
-    g.add_argument("--repair", action="store_true")
+    # 规格 §6 的三种形态：--check | --approve TOKEN | --repair --approve TOKEN。
+    # --repair 与 --approve 必须同现，所以不能做成 mutually_exclusive_group。
+    u.add_argument("--check", action="store_true")
+    u.add_argument("--approve", metavar="TOKEN", default=None)
+    u.add_argument("--repair", action="store_true")
     u.add_argument("--path", action="append", default=[],
                    help="仅与 --intent 同现（upgrade 本身不使用 --path，规格 §6）")
     u.add_argument("--intent", choices=INTENTS, default=None,
@@ -142,8 +143,17 @@ def check_params(args, argv) -> None:
     if args.cmd == "upgrade" and paths_arg and intent is None:
         raise Refused("path_on_upgrade", "upgrade 不使用 --path（规格 §6）")
 
-    if args.cmd == "upgrade" and args.repair and not args.approve:
-        raise Refused("repair_without_token", "--repair 必须带有效审批令牌 --approve <path>（规格 §6）")
+    if args.cmd == "upgrade":
+        given = [bool(args.check), bool(args.repair), bool(args.approve)]
+        if not any(given):
+            raise Refused("upgrade_form_missing",
+                          "upgrade 必须给 --check | --approve <令牌> | --repair --approve <令牌>（规格 §6）")
+        if args.check and (args.approve or args.repair):
+            raise Refused("upgrade_form_conflict",
+                          "--check 只读，不得与 --approve/--repair 同现（规格 §6）")
+        if args.repair and not args.approve:
+            raise Refused("repair_without_token",
+                          "--repair 必须带有效审批令牌 --approve <path>（规格 §6）")
 
     if args.cmd == "plan" and getattr(args, "out", None):
         out = Path(args.out)
@@ -219,7 +229,11 @@ def main(argv=None) -> int:
             from lib import pipeline, upgrade
             mode = "check" if args.check else ("repair" if args.repair else "approve")
             try:
-                op = upgrade.UpgradeOperation(mode, bool(args.json))
+                op = upgrade.UpgradeOperation(mode, bool(args.json),
+                                              token_path=getattr(args, "approve", None))
+            except Refused as exc:
+                print(f"refused[{exc.code.name}]: {exc}", file=sys.stderr)
+                return int(exc.code)
             except NotImplementedError as exc:
                 print(f"not-implemented: {exc}", file=sys.stderr)
                 return NOT_IMPLEMENTED
