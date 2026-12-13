@@ -1,0 +1,15 @@
+{
+  "_comment": "S0 交付（技术方案 §3.3 / §2.2）。目录名 → 索引标题覆盖表，替代旧脚本硬编码的 TITLE_OVERRIDES；S1 的 lib/indexing.py 只读本文件。键为库内 POSIX 相对路径（.=库根）。只收默认清单里的通用目录；具体库的主题目录标题由页面 title 派生，不写进包（脱敏纪律）。",
+  ".": "Index",
+  "raw": "Raw Index",
+  "raw/inbox": "Inbox Index",
+  "raw/notes": "Notes Index",
+  "raw/projects": "Projects Index",
+  "raw/archive": "Archive Index",
+  "raw/assets": "Assets Index",
+  "raw/secret": "Secret Index",
+  "raw/AIHome": "AIHome Index",
+  "raw/AIHome/Roles": "Roles Index",
+  "raw/AIHome/Cron-Tasks": "Cron Tasks Index",
+  "wiki": "Wiki Index"
+}

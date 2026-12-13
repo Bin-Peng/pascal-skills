@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "description": "plan 候选（技术方案 §2.3 candidates / 规格 §5 分档）。三档穷尽性只覆盖 auto-apply/report-only/advisory；blocking 不参与 plan 分级，仅由 --intent 归口出现在运行报告里。",
+  "required": ["id", "tier", "type", "target", "detail", "scope", "source", "severity"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^cnd-[0-9a-f]{8,}$"},
+    "tier": {"type": "string", "enum": ["auto-apply", "report-only", "pending-approval/advisory", "pending-approval/blocking"]},
+    "type": {"type": "string", "description": "候选类型，如 index-stale / secret-path / inbox-aging / contested / broken-link / nav-orphan"},
+    "target": {"type": "string", "description": "库内相对路径（POSIX）"},
+    "detail": {"type": "string"},
+    "scope": {"type": "string", "enum": ["path", "whole-vault"], "description": "全库类 report-only 与 secret 枚举恒 whole-vault（R13）"},
+    "source": {"type": "string", "enum": ["indexing", "lint", "manifest", "secret-enum", "intent"]},
+    "severity": {"type": "string", "enum": ["ERROR", "WARN", "INFO"]}
+  }
+}

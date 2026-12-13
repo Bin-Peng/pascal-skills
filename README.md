@@ -8,7 +8,7 @@ wikipara 的权威源也在这里。parawiki 仓库暂时保留（它的 `bootst
 
 - **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
 - 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
-- 本仓库不挂自动化脚本、构建产物、CI；只有 skill 文本。本仓库收录的 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。
+- 本仓库收录的 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。仓库本身不挂 CI 与构建产物；例外是 `skills/wikipara`：它是**带 `scripts/` 的 skill 包**（维护引擎随包发布、以 `skills-lock.json` hash 锁定），仍以本仓库为权威源、仍不做软链——运行副本在 `~/.agents/skills/` 与被维护库的 `.agents/skills/`，都是复制关系。其余 skill 依旧只有 skill 文本。
 - 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构

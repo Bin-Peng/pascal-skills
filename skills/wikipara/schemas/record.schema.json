@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "description": "运行记录（apply / upgrade 共用，kind 区分；规格 §7/§8，技术方案 §5.1/§5.4/B6）。status 与 outcome 分离：status=in_progress 时 outcome 为 null；终态写入时 status=finished 且 outcome 必填四值之一（该条件约束超出子集校验器表达力，由 lib/evidence.mark_finished 与 tests/unit/test_record_lifecycle 强制）。",
+  "required": ["run_id", "kind", "status", "vault_id", "evidence_root", "started_at", "recorded_at", "baseline", "evidence_surface", "applied"],
+  "additionalProperties": false,
+  "properties": {
+    "run_id": {"type": "string", "pattern": "^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$"},
+    "kind": {"type": "string", "enum": ["apply", "upgrade"]},
+    "status": {"type": "string", "enum": ["in_progress", "finished"]},
+    "outcome": {"type": ["string", "null"], "enum": ["succeeded", "pending-approval-only", "failed", "aborted-kill-condition", null]},
+    "exit_code": {"type": ["integer", "null"]},
+    "started_at": {"type": "string", "format": "date-time"},
+    "recorded_at": {"type": "string", "format": "date-time"},
+    "finished_at": {"type": ["string", "null"], "format": "date-time"},
+    "vault": {"type": "string"},
+    "vault_id": {"type": "string", "pattern": "^[0-9a-f]{12}$"},
+    "vault_id_algo": {"type": "string"},
+    "head_before": {"type": ["string", "null"]},
+    "evidence_root": {"type": "string"},
+    "evidence_root_changed": {"type": ["boolean", "null"]},
+    "version_drift": {"type": ["boolean", "null"]},
+    "skill_version": {"type": "string"},
+    "intent": {
+      "description": "R1：调用者显式内容写入请求；不给 --intent 时为 null",
+      "type": ["object", "null"],
+      "required": ["kind", "paths"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["edit", "delete", "move", "archive"]},
+        "paths": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "required": ["tools_pack", "update_indexes", "lint"],
+      "properties": {
+        "tools_pack": {"type": "string", "description": "O3：plan/apply/verify/rollback=运行时副本；upgrade=<AUTH_PACK>"},
+        "captured_at": {"type": "string", "format": "date-time"},
+        "git": {"type": "object"},
+        "update_indexes": {"type": "object", "required": ["exit_code"], "properties": {"exit_code": {"type": "integer"}, "missing": {"type": "integer"}, "stale": {"type": "integer"}, "secret_index": {"type": "array"}}},
+        "lint": {"type": "object", "required": ["exit_code", "errors", "warnings", "findings_count"], "properties": {"exit_code": {"type": "integer"}, "errors": {"type": "integer"}, "warnings": {"type": "integer"}, "findings_count": {"type": "integer"}, "categories": {"type": "array", "items": {"type": "string"}}, "findings_digest": {"type": "string"}, "findings": {"type": "array"}}}
+      }
+    },
+    "post_check": {"type": ["object", "null"], "description": "m-verify 复跑结果，形状同 baseline（finished 时非 null）"},
+    "candidates": {"type": "array", "items": {"type": "object"}},
+    "blocking": {"type": "array", "items": {"type": "object"}, "description": "pending-approval-only 运行的 blocking 归口（技术方案 §10.8）"},
+    "applied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action", "files_changed", "planned"],
+        "additionalProperties": true,
+        "properties": {
+          "action": {"type": "string"},
+          "target": {"type": "string"},
+          "files_changed": {"type": "array", "items": {"type": "string"}},
+          "planned": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "commands": {"type": "array", "items": {"type": "object", "required": ["argv", "exit_code"], "properties": {"argv": {"type": "array", "items": {"type": "string"}}, "exit_code": {"type": "integer"}, "stdout_digest": {"type": "string"}, "stderr_digest": {"type": "string"}}}},
+    "evidence_surface": {
+      "type": "object",
+      "required": ["record_path", "log_appended", "indexes_rebuilt"],
+      "additionalProperties": false,
+      "properties": {
+        "record_path": {"type": "string", "pattern": "^/"},
+        "log_appended": {"type": "boolean"},
+        "indexes_rebuilt": {"type": "array", "items": {"type": "string"}, "description": "O2 守卫：raw/secret/index.md 永不出现"}
+      }
+    },
+    "evidence_commit": {"type": ["string", "null"], "enum": ["ok", "failed", null]},
+    "stale_in_progress": {"type": "array", "items": {"type": "string"}},
+    "unknown_categories": {"type": "array", "items": {"type": "string"}},
+    "rolled_back": {"type": ["boolean", "null"]},
+    "rollback_result": {"type": ["string", "null"], "enum": ["succeeded", "failed", null]},
+    "upgrade_evidence": {"type": ["object", "null"], "description": "仅 kind=upgrade；子结构过 upgrade-record.schema.json（§15.8，与 evidence_surface 并列）"}
+  }
+}

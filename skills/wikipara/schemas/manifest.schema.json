@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "description": "default-manifest.json —— 版本化默认目录清单（规格 §15.2 / 技术方案 §3.4）。随包发布、纳入 hash 锁；版本号与清单一起升（manifest_version 不得单独变，test_manifest_version_bumped 强制）。差异计算只算 directories + required_files；optional_files 缺失不计差异；exempt 先于 forbidden 判定。",
+  "required": ["schema_version", "skill", "skill_version", "manifest_version", "knowledge_roots", "directories", "required_files", "optional_files", "auto_apply_exclude", "forbidden", "exempt", "declaration"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer"},
+    "skill": {"type": "string", "enum": ["wikipara"]},
+    "skill_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "manifest_version": {"type": "integer"},
+    "knowledge_roots": {"type": "array", "items": {"type": "string"}, "description": "R9 定案：raw/notes + raw/projects；wiki/ 只做导航一致性，不参与知识层 lint"},
+    "directories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "index"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {"type": "string"},
+          "index": {"type": "string", "enum": ["required", "optional"]},
+          "index_children": {"type": "boolean"},
+          "mode": {"type": "string", "enum": ["compat-navigation-only"]}
+        }
+      }
+    },
+    "required_files": {"type": "array", "items": {"type": "string"}},
+    "optional_files": {"type": "array", "items": {"type": "string"}},
+    "auto_apply_exclude": {"type": "array", "items": {"type": "string"}, "description": "规格 §5/§7：raw/secret/index.md 永不进 auto-apply（S1 indexing 与 O2 守卫的共同依据）"},
+    "forbidden": {"type": "array", "items": {"type": "string"}, "description": "具名路径黑名单（D5）；raw/**/schema 等按目录名 glob 匹配"},
+    "exempt": {"type": "array", "items": {"type": "string"}, "description": ".agents/skills/** 整棵子树豁免"},
+    "declaration": {
+      "type": "object",
+      "required": ["file", "pattern"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string"},
+        "pattern": {"type": "string"}
+      }
+    }
+  }
+}

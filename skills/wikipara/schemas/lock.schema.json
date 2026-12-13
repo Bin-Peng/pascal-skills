@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "description": "skills-lock.json（规格 §4.2：锁在权威源唯一写点，运行时副本内附只读副本）。files 键集 == lib.skillpack.locked_file_set() == install 复制集（B1 三集合同源）；tests/、__pycache__、.DS_Store、锁自身不在内。",
+  "required": ["skill", "version", "pack_digest", "files"],
+  "additionalProperties": false,
+  "properties": {
+    "skill": {"type": "string", "enum": ["wikipara"]},
+    "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "pack_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "files": {
+      "type": "object",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "description": "升级记录（kind=upgrade 的运行记录，路径 <ER>/<vid>/<head_before>/upgrade-<run_id>.json，规格 §15.6）。本 schema 校验其 upgrade_evidence 子结构——记录主体本身过 record.schema.json，两条不混用（规格 §15.8：upgrade_evidence 与 evidence_surface 并列，不混入）。",
+  "required": ["impact_list_path", "impact_hash", "token_path", "token_sha256", "pack_digest_before", "pack_digest_after", "from", "to", "files_changed"],
+  "additionalProperties": false,
+  "properties": {
+    "impact_list_path": {"type": "string", "pattern": "^/"},
+    "impact_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "token_path": {"type": "string", "pattern": "^/"},
+    "token_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "pack_digest_before": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "pack_digest_after": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "from": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "to": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "files_changed": {"type": "array", "items": {"type": "string"}},
+    "runtime_copy_version_after": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "repaired": {"type": "boolean", "description": "--repair 形态为 true（只重写声明 + 换代，不动结构）"}
+  }
+}

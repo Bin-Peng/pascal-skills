@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "description": "upgrade --check 影响清单（规格 §15.4 / 技术方案 §10.1）。文件名 <ER>/<vid>/<head_before>/upgrade-impact-<impact_hash>.json；impact_hash = 对本对象规范化字节（键名字母序递归排序、紧凑序列化、数值 1.0→1、UTF-8 无尾换行）的 sha256。",
+  "required": ["schema_version", "from", "to", "add_dirs", "add_indexes", "structure", "declaration", "optional_extensions_kept"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"type": "integer"},
+    "from": {"type": ["string", "null"], "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "to": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "add_dirs": {"type": "array", "items": {"type": "string"}},
+    "add_indexes": {"type": "array", "items": {"type": "string"}},
+    "structure": {"type": "array", "items": {"type": "object", "required": ["kind", "path"], "properties": {"kind": {"type": "string", "enum": ["add", "remove", "rename", "index-missing"]}, "path": {"type": "string"}, "from": {"type": "string"}}}, "description": "rename 项带 from；repair 用「全空数组」清单（技术方案 §10.6 规则 3）"},
+    "declaration": {
+      "type": "object",
+      "required": ["current", "target"],
+      "additionalProperties": false,
+      "properties": {
+        "current": {"type": ["string", "null"]},
+        "target": {"type": "string"}
+      }
+    },
+    "optional_extensions_kept": {"type": "array", "items": {"type": "string"}, "description": "只记录，不删除（规格 §15.2/§15.3）"},
+    "unchanged": {"type": "array", "items": {"type": "string"}},
+    "cleanup_hint": {"type": "array", "items": {"type": "string"}, "description": "升级失败回滚留下的空目录提示（技术方案 §6.2 末条）"}
+  }
+}

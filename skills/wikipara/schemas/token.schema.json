@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "description": "upgrade 审批令牌（规格 §15.5 / 技术方案 §10.2）。路径 <ER>/<vid>/upgrade-approval-<from>-to-<to>.json；只有库所有者/协调者可写，执行者只读；必须在 <W> 外。校验顺序（任一失败 → 2、零写入）：可解析 → 本 schema 必填齐 → status=valid → 不在撤销记录 → from==声明（--repair 按 B7 降级）→ to==权威版 → impact_hash 重算相等 → expires_at>now(UTC)。",
+  "required": ["approval_id", "approver", "approved_at", "from", "to", "impact_hash", "status", "expires_at", "decision"],
+  "additionalProperties": false,
+  "properties": {
+    "approval_id": {"type": "string", "pattern": "^appr-[0-9]{8}-[0-9]{4}$"},
+    "approver": {"type": "string", "description": "库所有者（执行升级的 agent 不得为 approver，不得自签）"},
+    "approved_at": {"type": "string", "format": "date-time"},
+    "from": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "to": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "impact_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "status": {"type": "string", "enum": ["valid", "revoked"]},
+    "expires_at": {"type": "string", "format": "date-time"},
+    "decision": {"type": "string", "enum": ["approved", "rejected"]}
+  }
+}

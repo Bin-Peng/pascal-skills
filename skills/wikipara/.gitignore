@@ -1,0 +1,5 @@
+# 运行/测试产生的本地文件：不入锁、不入 digest、不随 install 复制
+# （技术方案 §2.1 B1-4 同步排除项；包根 .gitignore 不在锁覆盖集内，不会进运行时副本）
+__pycache__/
+*.pyc
+.DS_Store

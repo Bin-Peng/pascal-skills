@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "skill": "wikipara",
+  "skill_version": "2.0.0",
+  "manifest_version": 1,
+  "knowledge_roots": ["raw/notes", "raw/projects"],
+  "directories": [
+    {"path": "raw", "index": "required"},
+    {"path": "raw/inbox", "index": "required", "index_children": false},
+    {"path": "raw/notes", "index": "required"},
+    {"path": "raw/projects", "index": "required"},
+    {"path": "raw/archive", "index": "required"},
+    {"path": "raw/assets", "index": "required"},
+    {"path": "raw/secret", "index": "optional"},
+    {"path": "raw/AIHome", "index": "required"},
+    {"path": "raw/AIHome/Roles", "index": "required"},
+    {"path": "raw/AIHome/Cron-Tasks", "index": "required"},
+    {"path": "wiki", "index": "required", "mode": "compat-navigation-only"}
+  ],
+  "required_files": ["AGENTS.md", "index.md"],
+  "optional_files": ["raw/secret/index.md"],
+  "auto_apply_exclude": ["raw/secret/index.md"],
+  "forbidden": [
+    "system", "docs/rules", "scripts", "runs",
+    "maintenance-log.md", "acceptance-*.md",
+    "raw/**/schema", "raw/**/templates", "raw/**/scripts"
+  ],
+  "exempt": [".agents/skills/**"],
+  "declaration": {
+    "file": "AGENTS.md",
+    "pattern": "<!-- wikipara: version=([0-9]+\\.[0-9]+\\.[0-9]+) installed=([0-9-]+) -->"
+  }
+}
