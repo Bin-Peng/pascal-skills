@@ -201,6 +201,20 @@ def main(argv=None) -> int:
                 as_json=bool(args.json),
             )
             return pipeline.run(pipeline.ApplyOperation(), gate_ctx)
+        if args.cmd in ("verify", "rollback"):
+            from lib import pipeline, rollback as rollback_mod, verify as verify_mod
+            op = (verify_mod.VerifyOperation(args.run, bool(args.json)) if args.cmd == "verify"
+                  else rollback_mod.RollbackOperation(args.run, bool(args.json)))
+            gate_ctx = pipeline.Ctx(
+                vault=ctx["vault"],
+                vid=paths.vault_id(ctx["vault"]),
+                pack=PACK,
+                tools_pack=ctx["vault"] / pipeline.RUNTIME_COPY,
+                argv=argv,
+                er=ctx["er"],
+                as_json=bool(args.json),
+            )
+            return pipeline.run(op, gate_ctx)
         if args.cmd == "install":
             # S1：install 最小版（复制覆盖集 + digest，不置只读；S6 定稿）
             from lib import install as install_mod
