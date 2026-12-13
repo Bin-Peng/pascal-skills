@@ -13,6 +13,14 @@ normative: MUST
 3. 移植旧脚本时的 `chmod 600 / 700` 副作用**已删除**：secret 的权限归库所有者管，
    对本包来说任何 `chmod` 都算「对 secret 动手」。
 
+**符号链接不得成为后门**：任何遍历都拒绝跟随解析后落在 `raw/secret/**` 的符号链接
+（从 `raw/notes/x`、从库根、目录级链接三种形态都一样），`raw/secret/` 内的 symlink 只做
+`lstat` 登记、不解析目标。实现落在安全遍历原语（`lib/paths.walk_tree`）+ 读入口守卫
+（lint 的 `read_text` / 索引的 `_read_index_safely`）两层，单测 `test_secret_symlink.py`。
+
+唯一例外：`raw/secret/index.md` 自身允许**只读比对**（stale 判定必须读它，
+见规格 §10.1 组 2 第 4 步）；它不会因此被重建或被写入任何证据内容。
+
 ## 候选形态（规格 §5 契约，逐字）
 
 每个常规文件（含 `index.md`）产出一条**仅登记型**（advisory）候选：

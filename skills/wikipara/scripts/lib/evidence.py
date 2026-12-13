@@ -18,14 +18,18 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from lib import clock, jsonio
 from lib.errors import Failed, Refused
 
 GIT_IDENTITY = ("-c", "user.name=wikipara-evidence", "-c", "user.email=wikipara@localhost")
+RUN_LOCK_NAME = ".run.lock"          # 证据根侧互斥（D-3）：绝不放进被维护库
+RUN_LOCK_STALE_SECONDS = 1800        # 超过这个时长的锁视为遗弃，可回收
 STALE_RUN_SECONDS_DEFAULT = 1800
 CRASH_AFTER_ENV = "WIKIPARA_CRASH_AFTER"          # 仅测试构建使用（§11.3）
 STALE_THRESHOLD_ENV = "WIKIPARA_STALE_RUN_SECONDS"
@@ -50,22 +54,51 @@ def is_git_repo(er: Path) -> bool:
     return proc.returncode == 0 and Path(proc.stdout.strip()).resolve() == er.resolve()
 
 
-def check_existing_root(er: Path) -> None:
-    """③ preflight 用（B2）：目录一旦存在就必须是 git 仓库，否则 2、绝不 init。"""
+def check_existing_root(er: Path, allow_in_progress_vid: "str | None" = None) -> None:
+    """③ preflight 用（B2）：目录一旦存在就必须是 git 仓库，否则 2、绝不 init。
+
+    D-3 例外：并发下先拿到运行锁的进程会先建出 `<ER>/<vid>/` 再 `git init`；
+    这个短暂的「只有我家 vid 目录」的状态不算违规——是否真的并发由运行锁裁决，
+    这里只放行**只含 `<vid>/`（可含 `.run.lock`）** 的目录，其它一律照旧拒绝。
+    """
     er = Path(er)
     if not er.exists():
         return                                    # 不存在 → 允许 ⑤ 创建
-    if not er.is_dir() or not is_git_repo(er):
-        raise Refused("evidence_root_not_git",
-                      f"证据根已存在但不是 git 仓库：{er}（规格 §2/§6；绝不 git init）")
+    if er.is_dir() and is_git_repo(er):
+        return
+    if er.is_dir() and allow_in_progress_vid:
+        try:
+            entries = list(er.iterdir())
+        except OSError:
+            entries = [None]
+        only_ours = bool(entries) and all(
+            p is not None and p.name == allow_in_progress_vid and p.is_dir() for p in entries)
+        if only_ours:
+            return                                # 我们的初始化窗口（只含 <vid>/），交由锁裁决
+    raise Refused("evidence_root_not_git",
+                  f"证据根已存在但不是 git 仓库：{er}（规格 §2/§6；绝不 git init）")
 
 
-def ensure_root(ctx) -> Path:
-    """⑤ 仅当 ER 不存在时创建：mkdir -p + git init + 初始空提交。失败 → Failed(1)。"""
+def ensure_root(ctx, *, adopt_empty: bool = False) -> Path:
+    """⑤ 仅当 ER 不存在时创建：mkdir -p + git init + 初始空提交。失败 → Failed(1)。
+
+    `adopt_empty=True`：ER 在本次运行前刚被我们建出来（只含 `<vid>/` 与运行锁），
+    允许补做 `git init`——这是 D-3 加锁顺序（先建 `<vid>/` 放锁，再初始化 ER）的配套；
+    其它任何「已存在但不是 git 仓库」的情形仍按 B2 拒绝，绝不静默 init。
+    """
     er = Path(ctx.er)
     if er.exists():
-        check_existing_root(er)
-        return er
+        if adopt_empty and not is_git_repo(er):
+            try:
+                only_ours = all(p.name == ctx.vid or p.name.startswith(".")
+                                for p in er.iterdir())
+            except OSError:
+                only_ours = False
+            if not only_ours:
+                check_existing_root(er)
+        else:
+            check_existing_root(er)
+            return er
     try:
         er.mkdir(parents=True, exist_ok=True)
         proc = subprocess.run(["git", "-C", str(er), "init", "-q"],
@@ -115,6 +148,117 @@ def commit_root(ctx, message: str, written: "list[str]") -> None:
                      f"git commit: {(proc.stderr or proc.stdout).strip()}")
 
 
+# ---------------------------------------------------------------- 运行锁（D-3）
+
+def run_lock_path(er: Path, vid: str) -> Path:
+    return Path(er) / vid / RUN_LOCK_NAME
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _lock_is_stale(lock: Path, stale_seconds: int) -> bool:
+    try:
+        raw = json.loads(lock.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        try:
+            age = clock.now_utc().timestamp() - lock.stat().st_mtime
+        except OSError:
+            return True
+        return age > 5                               # 刚创建的空/半截锁不算遗弃
+    pid = int(raw.get("pid") or 0)
+    if pid and pid != os.getpid() and not _pid_alive(pid):
+        return True
+    try:
+        started = clock.parse_iso(raw.get("started_at") or "")
+    except Refused:
+        return True
+    return (clock.now_utc() - started).total_seconds() > stale_seconds
+
+
+def acquire_run_lock(ctx, *, stale_seconds: int = RUN_LOCK_STALE_SECONDS) -> Path:
+    """同一 `<ER>/<vid>` 的互斥（D-3）。
+
+    锁放在**证据根侧** `<ER>/<vid>/.run.lock`（规格 §3/§7 的「库内零过程产物」不允许
+    把它放进被维护库）。并发时后来的进程拿到 `Refused(vault_busy)`——
+    退出码 2、零写入、**不写 failed 记录**，因此不会进入 §8.4 的连续失败计次。
+    持锁进程崩溃留下的锁：pid 不再存活或超过 `stale_seconds` 即可回收。
+    """
+    vid_dir = Path(ctx.er) / ctx.vid
+    vid_dir.mkdir(parents=True, exist_ok=True)
+    lock = run_lock_path(ctx.er, ctx.vid)
+    payload = {"pid": os.getpid(), "run_id": getattr(ctx, "run_id", ""),
+               "started_at": clock.iso_utc(clock.now_utc())}
+    # 先写临时文件再 os.link：`link` 在目标已存在时失败，从而同时拿到
+    # 「原子创建」与「内容已就绪」两个保证（否则读者可能读到空文件而误判为遗弃锁）
+    tmp = lock.with_suffix(".tmp.%d" % os.getpid())
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    for attempt in (1, 2):
+        try:
+            os.link(str(tmp), str(lock))
+            lock_ready = True
+        except FileExistsError:
+            lock_ready = False
+        if lock_ready:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return lock
+        else:
+            if attempt == 1 and _lock_is_stale(lock, stale_seconds):
+                try:
+                    lock.unlink()                    # 回收遗弃锁后重试一次
+                except OSError:
+                    pass
+                continue
+            holder = ""
+            try:
+                holder = " ".join(lock.read_text(encoding="utf-8").split())
+            except OSError:
+                pass
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise Refused("vault_busy",
+                          f"同一证据根下已有运行进行中（{lock}）：{holder or '未知持有者'}；"
+                          "并发调用不写 failed 记录、不计入连续失败（D-3）")
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    raise Refused("vault_busy", f"无法取得运行锁：{lock}")
+
+
+def release_run_lock(ctx) -> None:
+    lock = run_lock_path(ctx.er, ctx.vid)
+    try:
+        raw = json.loads(lock.read_text(encoding="utf-8"))
+        if int(raw.get("pid") or 0) != os.getpid():
+            return                                   # 只删自己的锁
+    except (OSError, ValueError):
+        pass
+    try:
+        lock.unlink()
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------- 记录
 
 def record_path(ctx, kind: "str | None" = None) -> Path:
@@ -153,6 +297,7 @@ def new_record(ctx, kind: str = "apply", base: dict | None = None) -> dict:
         "head_before": ctx.head_before,
         "evidence_root": str(ctx.er),
         "evidence_root_changed": bool(getattr(ctx, "evidence_root_changed", False)),
+        "evidence_root_fresh": bool(getattr(ctx, "evidence_root_fresh", False)),
         "version_drift": bool(getattr(ctx, "version_drift", False)),
         "skill_version": getattr(ctx, "skill_version", ""),
         "intent": getattr(ctx, "intent", None),
@@ -283,8 +428,8 @@ def _sort_key(record: dict) -> str:
         return ""
 
 
-def evidence_root_changed(ctx, er: Path, vid: str) -> bool:
-    """R7 已知限制：本次 ER 与本 vid 下最近一条记录不同 → 告警字段（不拒绝）。"""
+def previous_evidence_root(er: Path, vid: str) -> "str | None":
+    """本 ER 内该库最近一条记录所用的证据根（R7 告警的比较对象）。"""
     latest = None
     for p in iter_records(er, vid):
         rec = read_record(p)
@@ -292,4 +437,47 @@ def evidence_root_changed(ctx, er: Path, vid: str) -> bool:
             key = _sort_key(rec)
             if latest is None or key > latest[0]:
                 latest = (key, rec["evidence_root"])
-    return bool(latest and Path(latest[1]).resolve() != Path(er).resolve())
+    return latest[1] if latest else None
+
+
+def evidence_root_fresh(ctx, er: Path, vid: str) -> bool:
+    """本 ER 对该库是否「全新」（一条记录都没有）。D-2 的可视化要点：
+    换一个全新 ER 时无从比较历史（R7 已知限制），但必须告警而不是静默。"""
+    return previous_evidence_root(er, vid) is None
+
+
+def evidence_root_status(ctx, er: Path, vid: str) -> "tuple[bool, str]":
+    """返回 (是否与历史证据根不同, 历史证据根)。"""
+    prev = previous_evidence_root(er, vid)
+    if prev is None:
+        return False, ""
+    return Path(prev).resolve() != Path(er).resolve(), prev
+
+
+def announce_evidence_root(ctx, *, to_stderr: bool = False) -> None:
+    """D-2：把证据根状态显式打出来（stdout 两行字段 + 需要时 stderr 告警）。
+
+    审批记录第 30 条要求「换证据根 → 输出 evidence_root_changed: true 告警但不拒绝」。
+    换到**全新** ER 时没有历史记录可比较（这正是 R7 的已知限制），因此额外输出
+    `evidence_root_fresh: true` 并在 stderr 明确提示「挂起状态不会随库迁移」——
+    限制可以存在，但不能是静默的。
+    """
+    changed = bool(getattr(ctx, "evidence_root_changed", False))
+    fresh = bool(getattr(ctx, "evidence_root_fresh", False))
+    prev = getattr(ctx, "previous_evidence_root", "") or ""
+    stream = sys.stderr if to_stderr else sys.stdout
+    print(f"evidence_root: {ctx.er}", file=stream)
+    print(f"evidence_root_changed: {'true' if changed else 'false'}", file=stream)
+    print(f"evidence_root_fresh: {'true' if fresh else 'false'}", file=stream)
+    if changed:
+        print(f"WARN: 本次证据根与历史记录不同（历史 {prev}）；挂起状态只存在于记录里，"
+              "不会随库迁移（审批记录第 30 条 / R7 已知限制）", file=sys.stderr)
+    elif fresh:
+        print("WARN: 本证据根对该库是全新的（没有任何历史记录）：若此前使用过其它证据根，"
+              "那边的挂起状态不会在这里生效——这是 R7 已知限制，请固定使用同一 ER",
+              file=sys.stderr)
+
+
+def evidence_root_changed(ctx, er: Path, vid: str) -> bool:
+    """兼容旧签名：只回答「是否与历史不同」。"""
+    return evidence_root_status(ctx, er, vid)[0]

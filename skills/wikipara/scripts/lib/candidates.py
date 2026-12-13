@@ -136,12 +136,17 @@ def secret_candidates(vault: Path) -> "list[Candidate]":
             continue
         for entry in entries:
             # 只用 lstat 级元数据判定类型：不跟随符号链接、不打开文件
+            relp = Path(entry.path).relative_to(Path(vault)).as_posix()
             if entry.is_dir(follow_symlinks=False):
                 stack.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
-                relp = Path(entry.path).relative_to(Path(vault)).as_posix()
                 out.append(_mk(TIER_ADVISORY, "secret-path", relp,
                                "路径级仅登记型待批，未读取内容",
+                               "whole-vault", "secret-enum", "INFO"))
+            elif entry.is_symlink():
+                # D-1：secret 区内的 symlink 只做 lstat 登记，绝不解析目标
+                out.append(_mk(TIER_ADVISORY, "secret-path", relp,
+                               "路径级仅登记型待批，未读取内容（符号链接，未解析目标）",
                                "whole-vault", "secret-enum", "INFO"))
     return sorted(out, key=lambda c: c.target)
 

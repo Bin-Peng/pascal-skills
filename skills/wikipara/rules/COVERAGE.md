@@ -34,6 +34,10 @@
 | 三层副本：版本与 hash 只在权威源改；运行时副本受锁只读、不得本地编辑 | §4.1, §4.2 | index-rules.md | tests/unit/test_lock.py, tests/unit/test_install.py |
 | pack digest 算法与锁覆盖集写死；锁集 == digest 输入集 == install 复制集 | §4.2 | index-rules.md | tests/unit/test_packlock.py, tests/unit/test_lock.py |
 | 知识层取 `knowledge_roots`；`wiki/` 只做导航一致性，不因长度/重合被判 | §5, §3 | lint-categories.md | tests/unit/test_lint_migration.py |
+| 符号链接不得成为读 `raw/secret` 的后门（库内任意位置、三种形态） | §5, §3 | secret-handling.md | tests/unit/test_secret_symlink.py |
+| 同一库/同一证据根同时只允许一次维护运行；并发干净拒绝且不计入连续失败 | §8.4 | index-rules.md | tests/unit/test_run_lock.py |
+| 证据根变更/全新必须可见（`evidence_root_changed` / `evidence_root_fresh` 告警） | §8.4, §15 | index-rules.md | tests/unit/test_evidence_root_visibility.py |
+| 升级记录的 `indexes_rebuilt` 只含库内实际改写的 `index.md`（副本模板不计） | §7, §15.8 | index-rules.md | tests/unit/test_repair.py |
 
 ## 二、规格 §10.4 追溯矩阵 → 本片落点（§11.6 的行级展开）
 

@@ -23,11 +23,14 @@ import time
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _fixture import fresh_root  # noqa: E402  (D-5：每进程独立 fixture 根)
 sys.path.insert(0, str(PACK / "scripts"))
 
 from lib import paths as paths_mod, schema, skillpack  # noqa: E402
 
-FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures")) / "group3"
+FIX = fresh_root("group3")
 MAINT = str(PACK / "scripts" / "maintenance.py")
 FAILURES: "list[str]" = []
 

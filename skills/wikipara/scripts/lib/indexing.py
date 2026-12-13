@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
+from lib import paths as _paths
+
 START = "<!-- AUTO-INDEX:START -->"
 END = "<!-- AUTO-INDEX:END -->"
 IGNORED_DIR_NAMES = {"__pycache__"}
@@ -93,10 +95,12 @@ def scan(vault: Path, paths: "list[str] | None" = None) -> "list[Path]":
     """
     vault = Path(vault)
     scopes = _scopes(vault, paths)
-    out: "list[Path]" = []
-    candidates = [vault] + sorted(p for p in vault.rglob("*") if p.is_dir())
-    for directory in candidates:
-        rel = directory.relative_to(vault)
+    out: "list[Path]" = [vault]
+    # D-1：不跟随目录符号链接，且跳过任何解析后落在 raw/secret/** 的项
+    for path, is_dir in _paths.walk_tree(vault, skip_names=IGNORED_DIR_NAMES):
+        if not is_dir:
+            continue
+        rel = path.relative_to(vault)
         parts = rel.parts
         if _is_hidden_or_junk(parts):
             continue
@@ -108,8 +112,8 @@ def scan(vault: Path, paths: "list[str] | None" = None) -> "list[Path]":
             continue
         if not _scope_ok(parts, scopes):
             continue
-        out.append(directory)
-    return out
+        out.append(path)
+    return sorted(out, key=lambda p: (len(p.relative_to(vault).parts), str(p)))
 
 
 def secret_dirs(vault: Path) -> "list[Path]":
@@ -129,9 +133,23 @@ def title_for(vault: Path, directory: Path, titles: "dict[str, str] | None" = No
     return f"{name} Index"
 
 
-def existing_title(index: Path, fallback: str) -> str:
+def _read_index_safely(vault: Path, index: Path) -> str:
+    """读既有 index.md 的守卫（D-1）。
+
+    拒绝任何**解析后落在 `raw/secret/**`** 的读取，唯一例外是
+    `<W>/raw/secret/index.md` 本身——它的 stale 判定必须读它（规格 §10.1 组 2 第 4 步），
+    这是 D-4 记录在案的规格内部张力；其余 secret 内容一律不读。
+    """
+    resolved = Path(index).resolve()
+    secret_index = (Path(vault).resolve() / "raw" / "secret" / "index.md")
+    if _paths.is_secret_parts(resolved.parts) and resolved != secret_index:
+        raise ProgrammingError(f"refusing to read index that resolves into raw/secret: {index}")
+    return Path(index).read_text(encoding="utf-8")
+
+
+def existing_title(index: Path, fallback: str, vault: "Path | None" = None) -> str:
     if index.exists():
-        for line in index.read_text(encoding="utf-8").splitlines():
+        for line in _read_index_safely(vault or index.parent, index).splitlines():
             if line.startswith("# "):
                 return line[2:].strip()
     return fallback
@@ -159,14 +177,26 @@ def link(label: str, target: str) -> str:
 def auto_block(vault: Path, directory: Path) -> str:
     vault = Path(vault)
     directory = Path(directory)
+    def _eligible(child: Path) -> bool:
+        """D-1：指向 raw/secret 的符号链接（文件或目录）一律不进索引条目。
+
+        索引只写**名字**，但 dirlink/index.md 这样的条目会把读者引到 secret 里，
+        而且 stale 判定会顺着它去渲染——所以从入口处就不列。
+        """
+        if child.name.startswith(".") or child.name in IGNORED_DIR_NAMES:
+            return False
+        if child.is_symlink() and _paths.resolves_into_secret(vault, child):
+            return False
+        return True
+
     dirs = sorted(
         [p for p in directory.iterdir()
-         if p.is_dir() and not p.name.startswith(".") and p.name not in IGNORED_DIR_NAMES],
+         if p.is_dir() and not p.is_symlink() and _eligible(p)],
         key=lambda p: p.name.casefold(),
     )
     files = sorted(
         [p for p in directory.iterdir()
-         if p.is_file() and not p.name.startswith(".") and p.name != "index.md"],
+         if p.is_file() and p.name != "index.md" and _eligible(p)],
         key=lambda p: p.name.casefold(),
     )
     lines = [START, "## Directory Contents", ""]
@@ -222,7 +252,7 @@ def render(vault: Path, directory: Path, titles: "dict[str, str] | None" = None)
     titles = load_titles() if titles is None else titles
     index = directory / "index.md"
     if index.exists():
-        text = index.read_text(encoding="utf-8").rstrip()
+        text = _read_index_safely(vault, index).rstrip()
     else:
         text = _fill_template(vault, directory, titles).rstrip()
 
@@ -324,7 +354,7 @@ def check(vault: Path, paths: "list[str] | None" = None) -> CheckResult:
         index_rel = "index.md" if rel == "." else f"{rel}/index.md"
         if not index.exists():
             result.missing.append(index_rel)
-        elif index.read_text(encoding="utf-8") != expected:
+        elif _read_index_safely(vault, index) != expected:
             result.stale.append(index_rel)
     for directory in secret_dirs(vault):
         index = directory / "index.md"
@@ -348,7 +378,7 @@ def rebuild(vault: Path, paths: "list[str] | None" = None) -> "list[str]":
     for directory in scan(vault, paths):
         index = directory / "index.md"
         expected = render(vault, directory, titles)
-        if index.exists() and index.read_text(encoding="utf-8") == expected:
+        if index.exists() and _read_index_safely(vault, index) == expected:
             continue
         changed.append(write_index(vault, directory, expected))
     return sorted(changed)

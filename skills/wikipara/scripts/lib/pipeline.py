@@ -55,6 +55,8 @@ class Ctx:
     version_drift: bool = False
     skill_version: str = ""
     evidence_root_changed: bool = False
+    evidence_root_fresh: bool = False
+    previous_evidence_root: str = ""
     record: dict = field(default_factory=dict)
     record_paths: "list[str]" = field(default_factory=list)
 
@@ -83,12 +85,20 @@ def run(op: Operation, ctx: Ctx) -> int:
             check_suspended(ctx)
         op.preflight(ctx)
         base = op.baseline(ctx)
-        if op.creates_evidence_root:
-            ctx.run_id = runid.allocate_run_id(lambda rid: _record_exists(ctx, rid))
-            evidence.ensure_root(ctx)
-            ctx.evidence_root_changed = evidence.evidence_root_changed(ctx, ctx.er, ctx.vid)
+        if not op.creates_evidence_root:
+            return op.execute(ctx, base)
+        ctx.run_id = runid.allocate_run_id(lambda rid: _record_exists(ctx, rid))
+        er_is_repo = evidence.is_git_repo(Path(ctx.er))
+        evidence.acquire_run_lock(ctx)                 # D-3：同一 ER/vid 互斥
+        try:
+            evidence.ensure_root(ctx, adopt_empty=not er_is_repo)
+            ctx.evidence_root_changed, ctx.previous_evidence_root = \
+                evidence.evidence_root_status(ctx, ctx.er, ctx.vid)
+            ctx.evidence_root_fresh = evidence.evidence_root_fresh(ctx, ctx.er, ctx.vid)
             ctx.record = evidence.new_record(ctx, "apply", base.as_record())
-        return op.execute(ctx, base)
+            return op.execute(ctx, base)
+        finally:
+            evidence.release_run_lock(ctx)
     except Refused as exc:
         _err("refused", exc)
         return int(ExitCode.REFUSED)
@@ -177,7 +187,7 @@ class _ReadonlyPreflightMixin:
                               + "; ".join(state["dirty"][:5]))
             ctx.head_before = state["head"]
         if ctx.er is not None:
-            evidence.check_existing_root(ctx.er)        # B2：存在即必须为 git 仓库
+            evidence.check_existing_root(ctx.er, ctx.vid)   # B2（D-3：容忍初始化窗口）
 
 
 class PlanOperation(Operation):

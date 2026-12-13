@@ -116,3 +116,78 @@ def find_record(er: Path, vid: str, run_id: str) -> Path:
         joined = " ".join(str(h) for h in hits)
         raise Refused("record_ambiguous", f"记录歧义（命中 {len(hits)} 条）：{joined}")
     return hits[0]
+
+# ---------------------------------------------------------------- 安全遍历（D-1）
+
+SECRET_DIR = ("raw", "secret")
+
+
+def is_secret_parts(parts: "tuple[str, ...] | list[str]") -> bool:
+    """路径分量里是否出现 `raw/secret` 连续段（用于相对路径与绝对路径两种形态）。"""
+    parts = tuple(parts)
+    for i in range(len(parts) - 1):
+        if parts[i] == SECRET_DIR[0] and parts[i + 1] == SECRET_DIR[1]:
+            return True
+    return False
+
+
+def is_secret_rel(rel: str) -> bool:
+    return is_secret_parts(Path(rel).parts)
+
+
+def resolves_into_secret(vault: Path, p: Path) -> bool:
+    """p 解析符号链接后是否落在 `<W>/raw/secret/**`（含从库内任一路径进入）。
+
+    只用 `Path.resolve(strict=False)` 做**判定**；对 secret 区内的 symlink 本函数不会
+    被调用（那边一律 lstat-only，不解析目标）。
+    """
+    try:
+        resolved = Path(p).resolve()
+    except OSError:
+        return False
+    if is_secret_parts(resolved.parts):
+        return True
+    try:
+        rel = resolved.relative_to(Path(vault).resolve())
+    except (OSError, ValueError):
+        return False
+    return is_secret_rel(rel.as_posix())
+
+
+def walk_tree(vault: Path, start: "Path | None" = None, *, skip_names: "set[str] | None" = None):
+    """安全遍历：`os.scandir` 递归、**不跟随目录符号链接**、跳过解析后落在
+    `raw/secret/**` 的项（无论从哪个路径进入）。
+
+    yield `(path, is_dir)`。调用方自己决定跳过隐藏项与否（`skip_names` 供隐藏/垃圾名用）。
+    """
+    import os
+
+    vault = Path(vault)
+    skip = set(skip_names or ())
+    stack = [Path(start) if start is not None else vault]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(os.scandir(current), key=lambda e: e.name)
+        except OSError:
+            continue
+        dirs: "list[Path]" = []
+        for entry in entries:
+            if entry.name in skip:
+                continue
+            path = Path(entry.path)
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+                is_link = entry.is_symlink()
+            except OSError:
+                continue
+            if is_link and resolves_into_secret(vault, path):
+                continue                      # 指向 secret 的链接：不跟随、不产出
+            if is_secret_parts(path.relative_to(vault).parts):
+                continue                      # secret 子树整体不进入（只留 lstat 枚举给 candidates）
+            if is_dir:
+                dirs.append(path)
+            yield path, False if not is_dir else True
+        # 后进先出，保证父目录先于子目录被看到
+        stack.extend(sorted(dirs, reverse=True))
+

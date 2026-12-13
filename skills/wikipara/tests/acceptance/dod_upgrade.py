@@ -22,13 +22,16 @@ import sys
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _fixture import fresh_root  # noqa: E402  (D-5：每进程独立 fixture 根)
 sys.path.insert(0, str(PACK / "scripts"))
 sys.path.insert(0, str(PACK / "tests" / "unit"))
 
 from lib import jsonio, paths as paths_mod, skillpack, upgrade as upgrade_mod  # noqa: E402
 import _owner as OWNER  # noqa: E402  仅测试用：模拟库所有者签发令牌
 
-FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures")) / "dod_upgrade"
+FIX = fresh_root("dod_upgrade")
 DROPPED = "raw/AIHome/Cron-Tasks"
 MAINT = str(PACK / "scripts" / "maintenance.py")
 FAILURES: "list[str]" = []

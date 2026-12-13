@@ -408,7 +408,7 @@ class UpgradeOperation(pipeline.Operation):
         path, h = write_impact(ctx, impact)
         evidence.commit_root(ctx, f"upgrade --check: {ctx.run_id} {h[:12]}", ctx.record_paths)
         report = _check_report(ctx, base, impact, path, h, changed)
-        _print(report, self.as_json, "check")
+        _print(report, self.as_json, "check", ctx)
         return 0
 
     # -- 受审批的写入 --
@@ -514,8 +514,11 @@ def _finish_upgrade(ctx, outcome: str, exit_code: int, note: str = "",
     """T7 → T8 → T9（记录名 upgrade-<run_id>.json）。"""
     rec = ctx.record
     evidence.mark_finished(ctx, rec, outcome, exit_code)
-    rec["evidence_surface"]["indexes_rebuilt"] = [
-        p for p in rec["applied"][0]["files_changed"] if p.endswith("index.md")]
+    # D-8：只统计 <W> 内实际被改写的 index.md；副本（.agents/skills/**）里的模板不算索引
+    copy_prefix = skillpack.RUNTIME_SUBPATH.as_posix() + "/"
+    rec["evidence_surface"]["indexes_rebuilt"] = sorted(
+        p for p in rec["applied"][0]["files_changed"]
+        if (p == "index.md" or p.endswith("/index.md")) and not p.startswith(copy_prefix))
     rp = evidence.write_record(ctx, rec)
     logged = evidence.append_log(ctx, _upgrade_log_entry(ctx, outcome, exit_code, rp, note))
     rec["evidence_surface"]["log_appended"] = logged
@@ -534,7 +537,7 @@ def _finish_upgrade(ctx, outcome: str, exit_code: int, note: str = "",
         raise Failed("evidence_commit_failed", str(exc))
     if not quiet:
         _print(_upgrade_report(ctx, rp), as_json, ctx.record["upgrade_evidence"]["repaired"]
-               and "repair" or "approve")
+               and "repair" or "approve", ctx)
     return int(rec["exit_code"])
 
 
@@ -619,7 +622,10 @@ def _check_report(ctx, base, impact, path, h, changed) -> dict:
     }
 
 
-def _print(report: dict, as_json: bool, mode: str) -> None:
+def _print(report: dict, as_json: bool, mode: str, ctx=None) -> None:
+    if ctx is not None:
+        from lib import evidence as _ev
+        _ev.announce_evidence_root(ctx, to_stderr=bool(as_json))
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return

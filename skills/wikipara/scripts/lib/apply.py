@@ -131,6 +131,7 @@ def m_verify(ctx, base) -> "tuple[dict, list[str]]":
 
 def _report(ctx, rp: Path, code: int) -> int:
     rec = ctx.record
+    evidence.announce_evidence_root(ctx, to_stderr=bool(ctx.as_json))
     if ctx.as_json:
         print(json.dumps(rec, ensure_ascii=False, indent=2))
     else:

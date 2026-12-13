@@ -72,7 +72,15 @@ FM = re.compile(r"^---\n(.*?)\n---\n", re.S)
 
 # ---- 唯一读入口（raw/secret 永不经过这里；单测据 mock 断言）----
 def read_text(p: Path) -> str:
-    return Path(p).read_text(encoding="utf-8", errors="ignore")
+    """唯一读入口（D-1 守卫）：解析后落在 `raw/secret/**` 的文件一律拒绝读取。
+
+    遍历层已经不产出这类路径；这里是第二道闸——任何将来新增的读取点都会在
+    读到 secret 之前抛错，而不是把内容带进 findings。
+    """
+    p = Path(p)
+    if paths.resolves_into_secret(p.parent, p) or paths.is_secret_parts(p.resolve().parts):
+        raise RuntimeError(f"refused to read raw/secret content: {p}")
+    return p.read_text(encoding="utf-8", errors="ignore")
 
 
 def rel(vault: Path, p: Path) -> str:
@@ -117,17 +125,23 @@ def is_secret_rel(rp: str) -> bool:
 
 
 def walk_md(vault: Path) -> "list[Path]":
-    """所有要读的 Markdown：跳过隐藏目录、__pycache__ 等，以及 **raw/secret 整棵子树**。"""
+    """所有要读的 Markdown：跳过隐藏目录 / __pycache__，以及 **raw/secret 整棵子树**。
+
+    D-1：遍历走 `paths.walk_tree()`——**不跟随目录符号链接**，并跳过任何
+    解析后落在 `raw/secret/**` 的项（库内任意位置指向 secret 的链接都不例外）。
+    """
     vault = Path(vault)
     out: "list[Path]" = []
-    for p in sorted(vault.rglob("*.md")):
-        parts = p.relative_to(vault).parts
-        if any(part.startswith(".") or part in SKIP_DIR_NAMES for part in parts):
+    for path, is_dir in paths.walk_tree(vault, skip_names=SKIP_DIR_NAMES):
+        if is_dir:
             continue
-        if is_secret_rel(Path(*parts).as_posix()):
+        rel = path.relative_to(vault)
+        if any(part.startswith(".") for part in rel.parts):
             continue
-        out.append(p)
-    return out
+        if path.suffix != ".md" or is_secret_rel(rel.as_posix()):
+            continue
+        out.append(path)
+    return sorted(out)
 
 
 def knowledge_roots(vault: Path, override: "str | None" = None) -> "tuple[str, ...]":

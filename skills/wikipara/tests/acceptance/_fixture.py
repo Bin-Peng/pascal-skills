@@ -1,26 +1,27 @@
-"""acceptance fixture 建立约定（派工单 §1；本文件是 S0 占位，构造器在 S1 落地）。
+"""验收 fixture 根分配（D-5：进程隔离，绝不共用写死的根）。
 
-约定的权威文本（每片验收脚本共用，写散即漂移）：
+派工单 §1 的 fixture 约定（create_vault → git → install → commit → 注入）不变，
+本模块只负责**每进程一份**根目录：
 
-1. `create_vault.py --vault <FIX>/W --with-snapshot`
-   （§3 最小形态 + 一份带 sha256 的不可变快照；<FIX> = ${WIKIPARA_FIXTURE_ROOT:-/tmp/wikipara-fixtures}）
-2. `git -C <FIX>/W init && git -C <FIX>/W add -A && git -C <FIX>/W commit -qm baseline`
-3. `maintenance.py install --vault <FIX>/W --source <AUTH_PACK>`，
-   再 `git -C <FIX>/W add -A && git -C <FIX>/W commit -qm "install runtime copy"`
-   —— 必须提交，否则紧随的 apply 撞「干净树 → 2」（技术方案 §9.3 操作顺序约束）
-4. 每轮注入前先 `git -C <FIX>/W commit --allow-empty -qm "clean baseline"`
-   （保证不同 head_before，且注入前基线干净）
+    FIX = fresh_root("group2")      # → <WIKIPARA_FIXTURE_ROOT 或系统临时目录>/group2-<随机>
 
-红线：验收产物只落 <FIX> 与 <ER>，绝不写真实库；secret canary 只做路径断言。
+`KEEP=1` 只表示「跑完不删」，**不复用**上一次的目录——共用与复用都会让并发/重跑
+互相删现场（测试报告 §5 D-5 的复现）。
 """
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
-FIX = Path(os.environ.get("WIKIPARA_FIXTURE_ROOT", "/tmp/wikipara-fixtures"))
-AUTH_PACK = Path(__file__).resolve().parents[2]
+FIXTURE_ROOT_ENV = "WIKIPARA_FIXTURE_ROOT"
 
 
-def build(*args, **kwargs):
-    raise NotImplementedError("fixture 构造器在 S1 落地（create_vault 可用之后）")
+def fresh_root(name: str) -> Path:
+    base = Path(os.environ.get(FIXTURE_ROOT_ENV) or tempfile.gettempdir())
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=str(base)))
+
+
+def keep() -> bool:
+    return os.environ.get("KEEP") == "1"

@@ -105,6 +105,26 @@ class B7FourScenarios(RepairBase):
         self.assertTrue(skillpack.verify_lock(skillpack.runtime_copy(self.w), mode="runtime").ok,
                         "换代后副本必须重新与锁一致")
 
+    def test_upgrade_record_indexes_rebuilt_excludes_runtime_copy(self):
+        """D-8：`indexes_rebuilt` 只记 <W> 内实际改写的 index.md，副本模板一律不计。"""
+        old = V.make_old_pack(self.tmp / "oldpack-d8")
+        w = V.build_old_vault(self.tmp / "d8", old_pack=old)
+        er = V.init_er(self.tmp / "ER-d8")
+        vid = paths_mod.vault_id(w)
+        chk = V.upgrade_cli(PACK, "check", w, er, "--json")
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        h = json.loads(chk.stdout)["impact_hash"]
+        tok = OWNER.mint(er, vid, from_version="1.9.0", to_version="2.0.0", impact_hash=h)
+        r = V.upgrade_cli(PACK, "approve", w, er, str(tok), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = json.loads(Path(json.loads(r.stdout)["record_path"]).read_text(encoding="utf-8"))
+        rebuilt = rec["evidence_surface"]["indexes_rebuilt"]
+        self.assertTrue(rebuilt, "本次确有 index 被改写")
+        self.assertFalse([p for p in rebuilt if p.startswith(".agents/")],
+                         f"副本文件不得计入 indexes_rebuilt：{rebuilt}")
+        self.assertTrue(all(p == "index.md" or p.endswith("/index.md") for p in rebuilt), rebuilt)
+        self.assertNotIn("raw/secret/index.md", rebuilt)
+
     def test_repair_without_token_is_two(self):
         a = self.apply()
         self.assertEqual(a.returncode, 0, a.stderr)          # 基线本身可用

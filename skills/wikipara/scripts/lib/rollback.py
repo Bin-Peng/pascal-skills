@@ -191,7 +191,7 @@ class RollbackOperation(pipeline.Operation):
             raise Refused("missing_evidence_root", "rollback 必须带 --evidence-root（规格 §6）")
         if not Path(ctx.er).is_dir():
             raise Refused("evidence_root_missing", f"证据根不存在：{ctx.er}")
-        evidence.check_existing_root(ctx.er)
+        evidence.check_existing_root(ctx.er, ctx.vid)
         ctx.head_before = None                        # 回滚锚点取记录字段，不重新 rev-parse
 
     def baseline(self, ctx):
