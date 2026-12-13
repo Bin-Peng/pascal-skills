@@ -74,10 +74,14 @@ class FakeClient:
 
     def add_resource(self, temp_file_id, target_uri, tags=None, wait=False, timeout=30):
         name = temp_file_id
-        self.files[f"{target_uri.rstrip('/')}/{name}"] = (FIXTURES / name).read_text(encoding="utf-8")
-        self.dirs.add(target_uri.rstrip("/"))
+        text = (FIXTURES / name).read_text(encoding="utf-8")
+        root = target_uri.rstrip("/")
+        self.files[f"{root}/{name}"] = text
+        self.files[f"{root}/.abstract.md"] = "---\ndirectory: synthetic\n---\n"
+        self.files[f"{root}/.overview.md"] = text
+        self.dirs.add(root)
         self.dirs.add(self.run_root)
-        return {"status": "success", "task_id": "fake-task", "root_uri": target_uri.rstrip("/")}
+        return {"status": "success", "task_id": "fake-task", "root_uri": root}
 
     def wait_task(self, task_id, timeout=180, interval=2):
         return {"task_id": task_id, "status": "completed"}
@@ -99,6 +103,10 @@ class FakeClient:
 
     def write_text(self, uri, content, *, defer_processing=True, mode="replace", timeout=15):
         self.files[uri] = content
+        if not defer_processing:
+            root = uri.rsplit("/", 1)[0]
+            self.files[f"{root}/.overview.md"] = content
+            return {"status": "ok", "task_id": "fake-write-task"}
         return {"status": "ok"}
 
     def reindex(self, uri, *, mode="vectors_only", wait=True, timeout=60):

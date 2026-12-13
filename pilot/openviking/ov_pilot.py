@@ -304,7 +304,12 @@ class PilotClient:
         try:
             payload = self._get(
                 "/api/v1/fs/tree",
-                query={"uri": uri, "level_limit": level_limit, "directories_only": "false"},
+                query={
+                    "uri": uri,
+                    "level_limit": level_limit,
+                    "directories_only": "false",
+                    "show_all_hidden": "true",
+                },
             )
         except PilotError as exc:
             if exc.status == 404:

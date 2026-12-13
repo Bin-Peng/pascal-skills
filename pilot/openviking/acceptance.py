@@ -433,13 +433,36 @@ class Acceptance:
             return False
         self.facts_v2 = self.fixture_text("project-facts.corrected.md")
         write_state = "ok"
+        write_task_state = "not-run"
         reindex_state = "not-run"
         error = ""
+        # A normal (non-deferred) async write refreshes the file semantics and
+        # enqueues the parent directory refresh. That is what updates .overview.md.
         try:
-            self.client.write_text(self.facts_uri, self.facts_v2, defer_processing=True, timeout=20)
+            written = self.client.write_text(self.facts_uri, self.facts_v2, defer_processing=False, timeout=30)
+            task_id = written.get("task_id")
+            if task_id:
+                task = self.client.wait_task(task_id, timeout=min(self.deadline, 240))
+                write_task_state = str(task.get("status", ""))
+                if write_task_state != "completed":
+                    error = str(task.get("error") or f"content_write task {write_task_state}")
+            else:
+                write_task_state = "completed-direct"
         except (ov.PilotUnavailable, ov.PilotError) as exc:
             write_state = "error"
+            write_task_state = "error"
             error = getattr(exc, "detail", str(exc))
+        if write_task_state not in {"completed", "completed-direct"}:
+            # Keep a corrected canonical file even when the semantic worker is down,
+            # but do not pretend the sidecars were refreshed.
+            write_state = "fallback"
+            try:
+                self.client.write_text(self.facts_uri, self.facts_v2, defer_processing=True, timeout=20)
+                result = self.client.reindex(self.facts_uri, mode="vectors_only", wait=True, timeout=90)
+                reindex_state = str(result.get("status") or "ok")
+            except (ov.PilotUnavailable, ov.PilotError) as exc:
+                error = error or getattr(exc, "detail", str(exc))
+                reindex_state = "error"
         # Storage-level correction is expected immediately after the write returns.
         deadline = time.monotonic() + 20
         body = None
@@ -453,17 +476,8 @@ class Acceptance:
                 break
             time.sleep(1)
         stored = body is not None and norm(body) == norm(self.facts_v2)
-        if stored:
-            try:
-                result = self.client.reindex(self.facts_uri, mode="vectors_only", wait=True, timeout=90)
-                reindex_state = str(result.get("status") or "ok")
-                if int(result.get("failed_records") or 0) > 0:
-                    reindex_state = "partial"
-            except (ov.PilotUnavailable, ov.PilotError) as exc:
-                reindex_state = "error"
-                error = getattr(exc, "detail", str(exc))
         # Retrieval of a v2-only fact proves the new vector content, not just the file.
-        deadline = time.monotonic() + (60 if reindex_state in {"completed", "ok"} else 0)
+        deadline = time.monotonic() + (60 if stored else 0)
         found = False
         last_hits: list[dict] = []
         while stored and time.monotonic() < deadline:
@@ -485,59 +499,73 @@ class Acceptance:
             if found:
                 break
             time.sleep(3)
-        # Stale semantic sidecars are a caveat, not a storage failure.
-        sidecar_hits: list[dict] = []
-        try:
-            sidecar_hits = self.client.find_hits(FACTS_QUERY, target_uri=self.client.run_root, limit=10)
-        except (ov.PilotUnavailable, ov.PilotError):
-            sidecar_hits = []
+        # The resource root carries the semantic sidecars that summaries read.
+        resource_root = self.facts_resource_root or f"{self.client.run_root}/{FACT_FILE}"
+        sidecars: dict[str, str] = {}
         stale_sidecars: list[str] = []
-        for hit in sidecar_hits:
-            uri = str(hit.get("uri") or "")
-            if any(marker in uri for marker in (".abstract.md", ".overview.md")):
+        overview_fresh = False
+        sidecar_deadline = time.monotonic() + (90 if write_task_state in {"completed", "completed-direct"} else 0)
+        while stored and time.monotonic() < sidecar_deadline:
+            sidecars = {}
+            for entry in self.client.list_tree(resource_root, level_limit=4):
+                uri = str(entry.get("uri") or "") if isinstance(entry, dict) else ""
+                if not uri.endswith((".abstract.md", ".overview.md")):
+                    continue
                 try:
-                    if V1_NEEDLE in self.client.read(uri):
-                        stale_sidecars.append(uri)
+                    sidecars[uri] = self.client.read(uri)
                 except (ov.PilotUnavailable, ov.PilotError):
                     pass
+            stale_sidecars = [uri for uri, text in sidecars.items() if V1_NEEDLE in text]
+            overview_fresh = any(
+                uri.endswith("/.overview.md") and V2_NEEDLE in text
+                for uri, text in sidecars.items()
+            )
+            if not stale_sidecars and overview_fresh:
+                break
+            time.sleep(3)
         if not stored:
             status, detail = FAIL, "storage did not return the corrected content"
         elif found:
-            status, detail = PASS, "corrected fact is stored, reindexed, and retrieved"
+            status, detail = PASS, "corrected fact is stored, refreshed, and retrieved"
         else:
-            status, detail = DEGRADED, f"storage corrected; retrieval of {V2_ONLY_NAME} not confirmed ({reindex_state})"
+            status, detail = DEGRADED, f"storage corrected; retrieval of {V2_ONLY_NAME} not confirmed ({write_task_state})"
         self.check(
             "correction",
             status,
             detail,
             time.monotonic() - started,
             write_state=write_state,
+            write_task_state=write_task_state,
             reindex_state=reindex_state,
             error=error,
             stored_matches_v2=stored,
             v2_only_fact_retrieved=found,
             stale_sidecars=stale_sidecars,
+            sidecars=list(sidecars),
             hits=self.hit_summary(last_hits),
         )
         if not stored:
             semantic_status, semantic_detail = SKIP, "canonical content is not corrected"
-        elif reindex_state not in {"completed", "ok"}:
-            semantic_status, semantic_detail = DEGRADED, f"semantic sidecars not verified; reindex={reindex_state}"
+        elif not sidecars:
+            semantic_status, semantic_detail = DEGRADED, "no semantic sidecars found to verify"
         elif stale_sidecars:
             semantic_status, semantic_detail = DEGRADED, f"{len(stale_sidecars)} semantic sidecar(s) still say {V1_NEEDLE}"
+        elif not overview_fresh:
+            semantic_status, semantic_detail = DEGRADED, f"sidecars have no stale value, but .overview.md does not contain {V2_NEEDLE}"
         else:
-            semantic_status, semantic_detail = PASS, "semantic sidecars match the corrected content"
+            semantic_status, semantic_detail = PASS, "canonical file and semantic overview both use the corrected value"
         self.check(
             "correction_semantics",
             semantic_status,
             semantic_detail,
             time.monotonic() - started,
+            write_task_state=write_task_state,
             reindex_state=reindex_state,
             stale_sidecars=stale_sidecars,
-            sidecar_hits=self.hit_summary(sidecar_hits, limit=10),
+            sidecars={uri: {"has_v1": V1_NEEDLE in text, "has_v2": V2_NEEDLE in text} for uri, text in sidecars.items()},
             hits=self.hit_summary(last_hits),
         )
-        return status == PASS
+        return status == PASS and semantic_status == PASS
 
     def forget(self) -> bool:
         started = time.monotonic()

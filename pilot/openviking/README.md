@@ -19,8 +19,8 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `ov_pilot.py` | 最小可复用客户端：健康检查、`find` 检索、`read` 回源、temp upload + add_resource、写入/重建索引、删除、清理；全部 stdlib，带硬超时与 `disabled/degraded` 语义。 |
-| `acceptance.py` | 合成验收驱动：干净基线、入库、新会话检索、回源、重复写入、更正、遗忘、故障退化、清理，输出 JSON/Markdown 报告。 |
+| `ov_pilot.py` | 最小可复用客户端：健康检查、`find` 检索、`read` 回源、temp upload + add_resource、正常异步写入/重建索引、删除、清理；全部 stdlib，带硬超时与 `disabled/degraded` 语义。 |
+| `acceptance.py` | 合成验收驱动：干净基线、入库、新会话检索、回源、重复写入、更正（正文 + 检索 + 概览）、遗忘、故障退化、清理，输出 JSON/Markdown 报告。 |
 | `fixtures/` | 4 个虚构样本（事实 v1、事实 v2 更正版、运维手册、无关干扰文）。 |
 | `tests/` | 离线测试：本地 HTTP stub 测客户端；内存 fake 跑完整验收驱动。无需服务。 |
 | `run.sh` | 复跑入口。 |
@@ -35,7 +35,19 @@
 | `OV_PILOT_NAMESPACE` | `ov-pilot-pascal-skills` | `viking://resources/` 下的项目级命名空间。 |
 | `OV_PILOT_TIMEOUT` | `5` | 单请求超时秒数；健康探测最多 3 秒。 |
 
-本次探测到的服务：`OpenViking 0.5.8`，`auth_mode=dev`，`/health` 200、`/ready` 各检查项 ok，默认用户 `default`。
+本轮实测服务：`OpenViking 0.5.8`，`auth_mode=dev`，`/health` 200、`/ready` 的 `agfs/vectordb/embedding/ollama` 全 ok；VLM/摘要走本机 Magpie 的 `ais-deepseek/deepseek-v4.1-flash`，embedding 走 `127.0.0.1:19346` 的 `qwen3-embedding:0.6b`。
+
+## 服务生命周期（本轮）
+
+| 时点（UTC） | 事件 |
+| --- | --- |
+| 2026-12-13T17:51Z | 入口检查：19345 无监听，`/health` 连接拒绝；按 `~/openviking-pilot/README.md` 恢复。 |
+| 2026-12-13T17:52:07Z | `~/openviking-pilot/start.sh` 启动独立 Ollama（pid 58418）与 OpenViking（pid 58435）；`/health` 200。 |
+| 2026-12-13T17:52:19Z | `/ready` 全 ok；`openviking-server doctor` 全 PASS（Config/Python/Native/AGFS/Auth/Embedding/VLM/Ollama）。 |
+| 2026-12-13T17:56:35Z | 最终验收生成，11 项全 PASS。 |
+| 2026-12-13T17:57:10Z | 复检 `/health`、`/ready` 仍 ok。 |
+
+服务**保持运行**，方便后续复验；停止用 `~/openviking-pilot/stop.sh`。该试点无守护进程，机器重启后需手动 `start.sh`。
 
 ## 复跑
 
@@ -67,39 +79,47 @@ OV_PILOT_ENABLED=1 ./run.sh cleanup --all
 | --- | --- | --- |
 | `preflight` | 健康、就绪、身份可读 | PASS，0.5.8 / dev |
 | `baseline` | run 作用域起于空 | PASS |
-| `ingest` | 默认 2 个样本（`--with-runbook` 加第 3 个）经 temp upload + `add_resource`，异步 task 完成，无队列错误 | PASS，26.3s |
+| `ingest` | 默认 2 个样本（`--with-runbook` 加第 3 个）经 temp upload + `add_resource`，异步 task 完成，无队列错误 | PASS，24.3s |
 | `retrieval` | **新进程**（无会话/无本地缓存）用 `/search/find` 命中项目事实 | PASS，score 0.84，fresh process 0.2s |
-| `provenance` | 命中 URI 回读内容与 fixture 规范化后完全一致 | PASS |
+| `provenance` | 命中 URI 回读内容与 fixture 规范化后完全一致 | PASS，sha256 相同 |
 | `duplicate_write` | 同一样本二次入库后仍只有 1 个 canonical 文件、1 个 canonical 命中 URI | PASS，2.2s |
-| `correction` | 原地写 v2 后回读为新值，并能检索到 v2-only 事实 | PASS |
-| `correction_semantics` | 语义 sidecar（L0/L1 摘要）同步更新 | **DEGRADED**：`.overview.md` 仍写 `41 minutes` |
+| `correction` | 正常异步写 v2 后，正文回读为新值，并能检索到 v2-only 事实 | PASS，12.2s（含 content_write task） |
+| `correction_semantics` | 资源根 `.overview.md` 刷新为新值，且所有 sidecar 不再含旧值 | PASS，`.overview.md` 含 `23 minutes`，无 `41 minutes` |
 | `forget` | 删除资源根后 canonical 文件不可读、检索无残留命中、父作用域完好 | PASS |
 | `degradation` | 开关关闭时零请求；服务不可达时快速、有界失败 | PASS |
 | `cleanup` | run 作用域删除 | PASS |
 
 离线测试 7 项全部通过（`python3 -m unittest discover -s tests`）。
 
-**最终报告**：`artifacts/acceptance-20261214-004506-20261214-004437-b41be5.json` / `.md`（2026-12-13T17:45Z，服务重启并恢复健康后复跑）。结果：9 项 PASS，`correction_semantics` 1 项 DEGRADED；报告里 `correction` 与 `correction_semantics` 已分开记录。
-
-服务在 17:38Z 曾进入 `Shutting down`，17:44Z 恢复；停机窗口内的验收表现为 live 场景 SKIP、退化检查 PASS，不影响报告落盘。
+**最终报告**：`artifacts/acceptance-20261214-005635-20261214-005556-efbce5.json` / `.md`（2026-12-13T17:56:35Z）。结果 **11/11 PASS**，总耗时 39.1s。更正证据：`stored_matches_v2=true`、`v2_only_fact_retrieved=true`、`stale_sidecars=[]`；`.overview.md` 的 `has_v2=true`、`has_v1=false`；原查询命中 canonical 文件 score 0.840，v2-only 查询命中 score 0.766。
 
 ## 本次运行发现
 
 1. **`add_resource` 的目标要落到文件资源根。** 传目录 URI（`.../<run-id>`）只会生成目录级 L0/L1，文件本身不会被检索命中；传 `.../<run-id>/<filename>` 才会形成“资源根目录 + 文件”的结构，文件 L2 可检索。验收脚本已按后者实现。
 2. **搜索标签是严格 `k=v`。** 直接传 `synthetic` 会被静默丢弃（日志 `invalid search tags discarded`）；必须写 `pilot=synthetic`、`run=<id>`。
-3. **不要让 `content/write` 的 `wait=true` 进请求路径。** 在 VLM 不可用的窗口里，该请求会阻塞 60 秒以上并把 HTTP 服务拖到无响应（2026-12-13T17:26Z 实测）。试点统一用 `defer_processing=true` 先落盘，再用 `reindex mode=vectors_only` 重建向量。
-4. **`vectors_only` 更正不会重写语义摘要。** 规范文件与新事实都能检索/回读，但资源根下的 `.overview.md` 仍是旧值；要消除它需要 `semantic_and_vectors`，而该模式依赖 VLM，本次尝试时服务正好重启（`JSONDecodeError` / 连接被关闭），因此默认保留 `vectors_only`，把该差异显式记为 DEGRADED，而不是伪报通过。
-5. **服务重启/不可用会被正常降级。** 预检失败时全部 live 场景 SKIP，`degradation` 仍 PASS，不会抛栈或挂住；服务中途关闭时 `PilotUnavailable` 被捕获（更正场景会标 DEGRADED）。
-6. **“新会话”用无会话的 `/search/find` + 全新子进程模拟**，不依赖任何 session 状态；这比在同进程里复用客户端更接近 agent 新开会话的检索路径。
+3. **更正用正常异步写，不要 `wait=true`，也不要用 `defer_processing=true` 代替。** `content/write`（`wait=false`、`defer_processing=false`）会立刻返回 `task_id`，后台 task 完成后既刷新文件语义，也 `enqueue_directory_refresh` 刷新资源根摘要；实测 12s 级。`wait=true` 在 VLM 不可用时曾阻塞 60 秒以上并拖死服务；`defer_processing=true` + `vectors_only` 只更新正文/向量，不重写 `.overview.md`，所以旧版本才会把 `correction_semantics` 记为 DEGRADED。
+4. **`.overview.md` 是资源根摘要，`.abstract.md` 是目录级概述。** 更正后要扫两者：前者应出现新值，两者都不应再出现旧值；`abstract` 可能本来就不含具体事实，不能用“必须出现新值”去要求它。
+5. **`fs/tree` 默认隐藏点文件。** 扫 sidecar 必须带 `show_all_hidden=true`，否则会得到“没有 sidecar”的假阴性。
+6. **服务重启/不可用会被正常降级。** 预检失败时全部 live 场景 SKIP，`degradation` 仍 PASS，不会抛栈或挂住；正常异步写在语义 worker 失败时会回退为 `defer_processing=true` + `vectors_only`，正文仍可更正，但 `correction_semantics` 会明确记为 DEGRADED。
+7. **“新会话”用无会话的 `/search/find` + 全新子进程模拟**，不依赖任何 session 状态；这比在同进程里复用客户端更接近 agent 新开会话的检索路径，但它仍是**脚本显式检索**，不是 Pi 的自动召回（见下节）。
+
+## Pi 新会话自动召回状态
+
+**未接入、未实测自动召回。** 当前证据：
+
+- `~/.pi/agent/mcp.json` 只有 `magpie-settings` 和 `exa`；`pi mcp list` 同样只列出这两个 server，没有 `openviking`。
+- 本项目没有 `.pi/mcp.json`，`~/.pi/agent/skills/` 为空，`~/.pi/agent/extensions/` 只有 Orca 与 Magpie 扩展，没有 OpenViking 扩展或召回钩子。
+- 用临时 `--agent-dir` 配置单独验证过端点兼容性：Pi 能连上 `http://127.0.0.1:19345/mcp`，列出 28 个工具（`find`、`search`、`read`、`write`、`remember`、`forget` 等），连接成功；那是临时测试配置，已删除，**不是**真实会话的配置。
+- 因此本目录的验收全部是脚本显式检索（`acceptance.py` / `ov_pilot.py query`，fresh process + `/search/find`），**不是** Pi 新会话自动召回。要声称自动召回，需另行把 OpenViking MCP 加入 Pi 用户级或项目级 `mcp.json`、补一条检索时机指令/skill，并在真实新会话里观察工具调用；本次按“先不扩大”要求没有改全局 harness。
 
 ## 报告与清理
 
 - 每次运行写 `artifacts/acceptance-<时间>-<run-id>.json` 和 `.md`（已 gitignore），含逐项证据、任务队列状态、URI、分数、耗时。
 - 默认运行结束删除当次 run 作用域；`--keep` 保留。`cleanup --all` 只删 `viking://resources/ov-pilot-pascal-skills/` 下的子目录，不碰其他命名空间。
-- 本次手工探针命名空间（`pilot-accept-probe*`、`ov-pilot-pascal-skills/probe-correct`）已清理；`pilot-synthetic` 属于并行部署方，未触碰。
+- 本次手工探针命名空间与历史探针已清理；`pilot-synthetic` 属于并行部署方，未触碰。
 
 ## 后续（不在本次范围）
 
-- 并行部署稳定后复跑 `live`，确认 `correction_semantics` 是否能转 PASS（需要 `semantic_and_vectors` 重新生成摘要）。
+- 若要把“Pi 新会话自动召回”变成事实：先按 `pi` 的 MCP 配置加 `openviking` server，再补检索时机规则/skill，最后用真实新会话验证；仍需只喂合成样本。
 - 若试点保留：按 `skill-management` 的判据决定它是项目 `.agents/skills/` 还是公共池 `general/`；不要把本目录直接复制成第二份真源。
-- 若要接入真实项目事实，先另行评审数据边界与脱敏，不要复用本目录的 fixture 通道。
+- 分组共享/ACL 仍未启用；如要扩大，另行评审数据边界、身份与脱敏。
