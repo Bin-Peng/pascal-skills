@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -86,7 +87,76 @@ def cmd_verify(args) -> int:
 
 
 def cmd_sync_archive(args) -> int:
-    raise NotImplementedError("sync-archive 归 S9（发布 worker，技术方案 §9.4）")
+    """归档同步（技术方案 §9.4）：把权威源的覆盖集 + 锁刷进归档副本。
+
+    本片只负责「实现 + 测通」；对 `<ARCHIVE_PACK>`（parawiki/skills/wikipara）的
+    实际写入由发布岗位执行——那会改 parawiki 仓库，本轮零改动是硬约束。
+    只写覆盖集与锁，不动目标里别人放的东西（除同名文件被覆盖）。
+    """
+    src, dst = Path(args.a_dir), Path(args.b_dir)
+    if not src.is_dir():
+        print(f"missing source: {src}", file=sys.stderr)
+        return 2
+    # 先用权威源自己的锁验一遍，坏包不得外发
+    lock_check = skillpack.verify_lock(src, mode="auth")
+    if not lock_check.ok:
+        print("source lock invalid: " + "; ".join(lock_check["problems"]), file=sys.stderr)
+        return 2
+    files = skillpack.locked_file_set(src)
+    skillpack.chmod_writable(dst)
+    if dst.is_dir():
+        for stale in skillpack.locked_file_set(dst):
+            if stale not in files:
+                (dst / stale).unlink()
+    else:
+        dst.mkdir(parents=True)
+    for rel in files:
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src / rel, target)
+    shutil.copyfile(src / "skills-lock.json", dst / "skills-lock.json")
+    # 包本地的 .gitignore 不入锁、不随 install 分发，但归档要求与权威源「逐字一致」
+    # （规格 §4.2），所以一并镜像，省得发布证据里再解释一条差异。
+    extra = []
+    for name in (".gitignore",):
+        if (src / name).is_file():
+            shutil.copyfile(src / name, dst / name)
+            extra.append(name)
+        elif (dst / name).is_file():
+            (dst / name).unlink()
+    print(f"synced {len(files)} files + lock"
+          + (f" + {', '.join(extra)}" if extra else "") + f": {src} -> {dst}")
+    return 0
+
+
+def cmd_diff(args) -> int:
+    """`diff -r` 语义的逐文件比较（规格 §4.2 归档一致性），输出差异清单。"""
+    a, b = Path(args.a_dir), Path(args.b_dir)
+    diffs: "list[str]" = []
+    seen = set(skillpack.locked_file_set(a)) | set(skillpack.locked_file_set(b))
+    for rel in sorted(seen):
+        pa, pb = a / rel, b / rel
+        if not pa.is_file():
+            diffs.append(f"only-in-b {rel}")
+        elif not pb.is_file():
+            diffs.append(f"only-in-a {rel}")
+        elif skillpack.file_sha256(pa) != skillpack.file_sha256(pb):
+            diffs.append(f"differs {rel}")
+    for name in (".gitignore",):
+        pa, pb = a / name, b / name
+        if pa.is_file() != pb.is_file():
+            diffs.append(f"{name} presence differs")
+        elif pa.is_file() and skillpack.file_sha256(pa) != skillpack.file_sha256(pb):
+            diffs.append(f"differs {name}")
+    la, lb = a / "skills-lock.json", b / "skills-lock.json"
+    if la.is_file() != lb.is_file():
+        diffs.append("skills-lock.json presence differs")
+    elif la.is_file() and skillpack.file_sha256(la) != skillpack.file_sha256(lb):
+        diffs.append("differs skills-lock.json")
+    for d in diffs:
+        print(d)
+    print(f"compared {len(seen)} files; differences={len(diffs)}")
+    return 1 if diffs else 0
 
 
 def main(argv=None) -> int:
@@ -96,10 +166,15 @@ def main(argv=None) -> int:
         ("digest", cmd_digest, "输出覆盖集 pack digest（JSON：version/digest/files）"),
         ("lock", cmd_lock, "按规格 §4.2 算法生成/重算 skills-lock.json"),
         ("verify", cmd_verify, "对照锁校验包内容（逐文件 hash + digest）"),
-        ("sync-archive", cmd_sync_archive, "归档同步（S9）"),
+        ("sync-archive", cmd_sync_archive, "归档同步：权威源覆盖集 + 锁 → 归档副本"),
+        ("diff", cmd_diff, "两个包根的覆盖集逐文件比较（diff -r 语义）"),
     ):
         p = sub.add_parser(name, help=help_)
-        p.add_argument("--dir", default=".", help="包根（默认当前目录）")
+        if name in ("sync-archive", "diff"):
+            p.add_argument("--from", dest="a_dir", required=True, help="源包根")
+            p.add_argument("--to", dest="b_dir", required=True, help="目标包根")
+        else:
+            p.add_argument("--dir", default=".", help="包根（默认当前目录）")
         if name == "lock":
             p.add_argument("--stdout", action="store_true", help="只打印、不写文件")
         p.set_defaults(func=fn)

@@ -68,7 +68,7 @@ class ThreeSetsSameSource(unittest.TestCase):
     def test_readonly_copy_blocks_writes(self):
         """S6 判据 1 的行为面：只读副本改不动（文件 444 / 目录 555）。"""
         with self.assertRaises(PermissionError):
-            (self.copy / "rules" / "README.md").write_text("# hacked\n", encoding="utf-8")
+            (self.copy / "rules" / "index-rules.md").write_text("# hacked\n", encoding="utf-8")
         with self.assertRaises(PermissionError):
             (self.copy / "scripts" / "__pycache__").mkdir(exist_ok=True)
 

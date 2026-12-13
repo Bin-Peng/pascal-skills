@@ -16,7 +16,9 @@ echo "== unittest discover tests/unit"
 ( cd "$PACK" && PYTHONPATH="$PACK/scripts" python3 -m unittest discover -s tests/unit -p 'test_*.py' ) || FAIL=1
 
 if [ "$FAST" -eq 0 ]; then
-  for t in "$PACK"/tests/acceptance/group*.py "$PACK"/tests/acceptance/dod_*.py; do
+  # group*（规格 §10.1 三组）+ dod_*（DoD 4/5/7）+ route_check（§10.5 机械部分）
+  for t in "$PACK"/tests/acceptance/group*.py "$PACK"/tests/acceptance/dod_*.py \
+           "$PACK"/tests/acceptance/route_check.py; do
     [ -e "$t" ] || continue
     echo "== acceptance: $(basename "$t")"
     python3 "$t" || FAIL=1

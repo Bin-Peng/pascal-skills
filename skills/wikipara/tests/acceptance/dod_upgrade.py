@@ -348,7 +348,7 @@ def main() -> int:
     # 篡改副本：upgrade --check 仍可运行（B-7 只拦 plan/apply）
     copy = skillpack.runtime_copy(w)
     skillpack.chmod_writable(copy)
-    victim = copy / "rules" / "README.md"
+    victim = copy / "rules" / "index-rules.md"
     victim.write_text(victim.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
     git(w, "add", "-A")
     git(w, "commit", "-qm", "tamper runtime copy")

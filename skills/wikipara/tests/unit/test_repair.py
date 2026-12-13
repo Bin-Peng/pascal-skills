@@ -97,7 +97,7 @@ class B7FourScenarios(RepairBase):
 
     def test_iv_copy_tampered(self):
         skillpack.chmod_writable(self.copy)
-        victim = self.copy / "rules" / "README.md"
+        victim = self.copy / "rules" / "index-rules.md"
         victim.write_text(victim.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
         self.commit_vault("tamper copy")
         self.assertFalse(skillpack.verify_lock(self.copy, mode="runtime").ok)

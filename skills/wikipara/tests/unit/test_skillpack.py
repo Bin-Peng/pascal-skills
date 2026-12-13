@@ -149,7 +149,7 @@ class Modes(unittest.TestCase):
     def test_reinstall_over_readonly_copy_works(self):
         """判据 3 的一半：只读副本上 install 重装必须仍可运行。"""
         skillpack.install_copy(PACK, self.dest)
-        (self.dest / "rules" / "README.md").chmod(0o444)
+        (self.dest / "rules" / "index-rules.md").chmod(0o444)
         second = skillpack.install_copy(PACK, self.dest)          # 不得 EACCES
         self.assertEqual(second, sorted([*skillpack.locked_file_set(PACK), "skills-lock.json"]))
         self.assertTrue(skillpack.verify_lock(self.dest, mode="runtime").ok)
