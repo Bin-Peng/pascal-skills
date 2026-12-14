@@ -1,14 +1,17 @@
 #!/bin/bash
-# Roll the OpenViking API-key change back to the pre-auth dev configuration.
-#
+# Restore OpenViking service/runtime configuration from a timestamped backup.
+
 # Default is a dry run. Use --apply to restore ov.conf, launcher scripts and
-# plists from the timestamped backup made before the auth change, restart the
-# service, and atomically disable the key files by moving them into the backup.
-# The adapter config is restored too; its code supports both modes.
+# plists, restart the service, and move root/adapter key files into the backup
+# directory (they are disabled without being deleted). The adapter config is
+# restored too; its code supports both keyed and keyless modes. If you use an
+# old pre-auth backup this returns to dev; the latest *-auth backup restores the
+# current auth-mode runtime.
 set -euo pipefail
 
 HOME_DIR="${OV_BOT_MEMORY_HOME:-$HOME/.openviking-bot-memory}"
-SERVICE_HOME="${OPENVIKING_PILOT_HOME:-$HOME/openviking-pilot}"
+SERVICE_HOME="${OPENVIKING_RUNTIME_HOME:-$HOME/Library/Application Support/OpenVikingPilot}"
+SOURCE_HOME="${OPENVIKING_SOURCE_HOME:-$HOME/src/openviking-pilot}"
 UID_NUM="$(id -u)"
 APPLY=0
 BACKUP=""
@@ -66,8 +69,8 @@ done
 
 cp -p "$BACKUP/service/ov.conf" "$SERVICE_HOME/config/ov.conf"
 cp -p "$BACKUP/service/openviking-run.sh" "$SERVICE_HOME/launchd/openviking-run.sh"
-cp -p "$BACKUP/service/start.sh" "$SERVICE_HOME/start.sh"
-cp -p "$BACKUP/service/status.sh" "$SERVICE_HOME/status.sh"
+cp -p "$BACKUP/service/start.sh" "$SOURCE_HOME/start.sh"
+cp -p "$BACKUP/service/status.sh" "$SOURCE_HOME/status.sh"
 cp -p "$BACKUP/launchd/local.openviking.pilot.server.plist" "$HOME/Library/LaunchAgents/local.openviking.pilot.server.plist"
 cp -p "$BACKUP/launchd/local.openviking.pilot.ollama.plist" "$HOME/Library/LaunchAgents/local.openviking.pilot.ollama.plist"
 cp -p "$BACKUP/adapter/config.json" "$HOME_DIR/config.json"

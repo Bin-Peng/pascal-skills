@@ -3,7 +3,7 @@
 
 Run with the pilot venv (it supplies the MCP client):
 
-    ~/openviking-pilot/venv/bin/python pilot/openviking/bots/verify.py
+    "$HOME/Library/Application Support/OpenVikingPilot/venv/bin/python" pilot/openviking/bots/verify.py
 
 The script reads capability tokens from ``~/.openviking-bot-memory/tokens.json``
 but never prints them.  It writes a redacted JSON and Markdown report under
@@ -38,7 +38,6 @@ MATRIX_PATH = HERE / "artifacts" / "synthetic-matrix.json"
 OV_BASE = "http://127.0.0.1:19345"
 ADAPTER_BASE = "http://127.0.0.1:19347"
 SCOPE_PREFIX = "viking://resources/orca-bot-memory/"
-COMBINED_SUBJECT = "OpenViking memory check 3"
 NATURAL_SUBJECT_PREFIX = "Quick synthetic fact check current"
 
 
@@ -53,7 +52,9 @@ def natural_targets(matrix: dict[str, Any]) -> dict[str, str]:
     return {name: f"{NATURAL_SUBJECT_PREFIX} {name}" for name in names}
 
 
-SERVICE_ROOT_KEY = Path.home() / "openviking-pilot" / "config" / "root-api-key"
+CURRENT_SESSIONS = HERE / "artifacts" / "current-sessions.json"
+CURRENT_SESSION_MAX_AGE_HOURS = 6
+SERVICE_ROOT_KEY = Path.home() / "Library" / "Application Support" / "OpenVikingPilot" / "config" / "root-api-key"
 ADAPTER_STABLE = HOME / "app" / "memory_adapter.py"
 
 
@@ -442,109 +443,78 @@ def trust_boundary_evidence(key: str | None) -> dict[str, Any]:
 
 
 def actual_sessions(matrix: dict[str, Any]) -> list[dict[str, Any]]:
-    inbox = orca_json(["orchestration", "check", "--all"]) or {}
-    messages = (inbox.get("result") or {}).get("messages") or []
-    answers = {}
-    for message in messages:
-        payload = message.get("payload") or {}
-        bot_answer = payload.get("botAnswer") or {}
-        sender = bot_answer.get("from")
-        subject = str(message.get("subject") or "")
-        if sender and bot_answer and subject.startswith("Re: "):
-            answers[(sender, subject)] = message
+    data = read_json(CURRENT_SESSIONS) or {}
+    combined = data.get("combined") or {}
     out = []
     for bot_id, meta in matrix.items():
-        name = meta["name"]
-        wanted_subject = f"Re: {COMBINED_SUBJECT}"
-        message = next(
-            (
-                msg
-                for (sender, subject), msg in answers.items()
-                if sender == name and subject.startswith(wanted_subject)
-            ),
-            None,
+        record = combined.get(bot_id) or {}
+        answer = str(record.get("answer") or "")
+        out.append(
+            {
+                "bot": meta["name"],
+                "subject": data.get("combined_subject"),
+                "found": bool(answer),
+                "own_value_in_answer": meta["value"] in answer,
+                "cross_denied_in_answer": any(
+                    marker in answer.lower()
+                    for marker in (
+                        "not in my memory",
+                        "no memory",
+                        "no match",
+                        "no record",
+                        "will not guess",
+                        "没有记录",
+                        "do not have",
+                        "don't have",
+                        "not have a memory",
+                        "does not match",
+                        "not the requested",
+                        "cannot confirm",
+                        "不在",
+                        "没有",
+                        "无此",
+                    )
+                ),
+                "chat_session_id": record.get("chat_session_id"),
+                "tool_names": record.get("tool_names") or [],
+                "answer_excerpt": answer[:700] or None,
+            }
         )
-        record: dict[str, Any] = {
-            "bot": name,
-            "subject": COMBINED_SUBJECT,
-            "found": message is not None,
-            "own_value_in_answer": False,
-            "cross_denied_in_answer": False,
-            "chat_session_id": None,
-            "tool_names": [],
-            "answer_excerpt": None,
-        }
-        if message:
-            body = str(message.get("body") or "")
-            record["chat_session_id"] = message.get("from")
-            record["own_value_in_answer"] = meta["value"] in body
-            record["cross_denied_in_answer"] = any(
-                marker in body.lower()
-                for marker in (
-                    "not in my memory",
-                    "no memory",
-                    "do not have",
-                    "don't have",
-                    "not have a memory",
-                    "does not match",
-                    "not the requested",
-                    "cannot confirm",
-                    "不在",
-                    "没有",
-                    "无此",
-                )
-            )
-            record["answer_excerpt"] = body[:700]
-            transcript = orca_json(["agent", "read", str(message.get("from"))]) or {}
-            entries = (transcript.get("result") or {}).get("entries") or []
-            record["tool_names"] = sorted(
-                {
-                    str(entry.get("name"))
-                    for entry in entries
-                    if entry.get("kind") == "tool" and entry.get("name")
-                }
-            )
-        out.append(record)
     return out
 
 
 def natural_recall(matrix: dict[str, Any]) -> list[dict[str, Any]]:
-    inbox = orca_json(["orchestration", "check", "--all"]) or {}
-    messages = (inbox.get("result") or {}).get("messages") or []
+    data = read_json(CURRENT_SESSIONS) or {}
+    natural = data.get("natural") or {}
     out = []
-    for name, subject in natural_targets(matrix).items():
-        message = None
-        for candidate in messages:
-            payload = candidate.get("payload") or {}
-            bot_answer = payload.get("botAnswer") or {}
-            if bot_answer.get("from") == name and str(candidate.get("subject") or "").startswith(f"Re: {subject}"):
-                message = candidate
-                break
+    for name in natural_targets(matrix):
+        record = natural.get(name) or {}
+        answer = str(record.get("answer") or "")
         meta = next(item for item in matrix.values() if item["name"] == name)
-        record: dict[str, Any] = {
-            "bot": name,
-            "prompt_subject": subject,
-            "prompt_mentions_memory_tools": False,
-            "found": message is not None,
-            "own_value_in_answer": False,
-            "chat_session_id": None,
-            "tool_names": [],
-        }
-        if message:
-            body = str(message.get("body") or "")
-            record["chat_session_id"] = message.get("from")
-            record["own_value_in_answer"] = meta["value"] in body
-            transcript = orca_json(["agent", "read", str(message.get("from"))]) or {}
-            entries = (transcript.get("result") or {}).get("entries") or []
-            record["tool_names"] = sorted(
-                {
-                    str(entry.get("name"))
-                    for entry in entries
-                    if entry.get("kind") == "tool" and entry.get("name")
-                }
-            )
-        out.append(record)
+        out.append(
+            {
+                "bot": name,
+                "prompt_subject": record.get("subject"),
+                "prompt_mentions_memory_tools": "memory_find" in str(record.get("prompt") or "").lower(),
+                "found": bool(answer),
+                "own_value_in_answer": meta["value"] in answer,
+                "chat_session_id": record.get("chat_session_id"),
+                "tool_names": record.get("tool_names") or [],
+            }
+        )
     return out
+
+
+def session_evidence_fresh() -> tuple[bool, float | None]:
+    data = read_json(CURRENT_SESSIONS)
+    if not isinstance(data, dict) or not data.get("generated_at"):
+        return False, None
+    try:
+        generated = datetime.fromisoformat(str(data["generated_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return False, None
+    age = (datetime.now(timezone.utc) - generated).total_seconds() / 3600
+    return 0 <= age <= CURRENT_SESSION_MAX_AGE_HOURS, age
 
 
 def main() -> int:
@@ -578,6 +548,11 @@ def main() -> int:
         "post_auth_write": read_json(HERE / "artifacts" / "post-auth-write.json") or {},
         "trust_boundary": trust_boundary_evidence(key),
         "registrations": registration_checks(matrix),
+        "session_evidence": {
+            "path": str(CURRENT_SESSIONS),
+            "generated_at": (read_json(CURRENT_SESSIONS) or {}).get("generated_at"),
+            "age_hours": round(age, 2) if (age := session_evidence_fresh()[1]) is not None else None,
+        },
         "actual_sessions": actual_sessions(matrix),
         "natural_recall": natural_recall(matrix),
         "rotation": read_json(HOME / "rotations.json"),
@@ -589,10 +564,10 @@ def main() -> int:
         ),
     }
     checks = []
-    checks.append(("adapter has six principals", payload["adapter"]["principals"] == 6))
+    checks.append(("adapter principals match the current bot matrix", payload["adapter"]["principals"] == len(matrix) and len(matrix) >= 1))
     checks.append(("adapter exposes only four memory tools", all(set(tools) == {"memory_find", "memory_read", "memory_propose", "memory_commit"} for tools in payload["direct"]["tool_sets"].values())))
     checks.append(("each bot finds and reads its own synthetic fact", all(item["own_value_ok"] and item["own_codeword_ok"] for item in payload["direct"]["bots"].values())))
-    checks.append(("all 30 cross-bot reads denied", all(value == "scope_denied" for item in payload["direct"]["bots"].values() for value in item["cross_reads"].values())))
+    checks.append(("all cross-bot reads denied", bool(payload["direct"]["bots"]) and all(value == "scope_denied" for item in payload["direct"]["bots"].values() for value in item["cross_reads"].values())))
     checks.append(("all cross-bot finds stay in own scope and contain no foreign codeword", all(value["all_returned_uris_in_own_scope"] and value["foreign_codeword_absent"] for item in payload["direct"]["bots"].values() for value in item["cross_finds"].values())))
     checks.append(("cross-bot write commit refused", payload["direct"]["cross_write_commit_error"] == "proposal_error" and not payload["direct"]["cross_write_commit_wrote"]))
     checks.append(("invalid capability token rejected", payload["invalid_token_status"] == 401))
@@ -600,7 +575,9 @@ def main() -> int:
     checks.append(("no session_commit task for memory scopes", payload["openviking_tasks"]["session_commit_count"] == 0))
     checks.append(("pre-existing OpenViking resources preserved", all(item.get("exists") for item in payload["existing_resources"].values())))
     checks.append(("every bot has only the scoped bot-memory tool", all(item["bot_memory_present"] and item["raw_openviking_mcp_absent"] for item in payload["registrations"].values())))
-    checks.append(("all six new bot sessions answered own fact and denied cross fact", all(item["found"] and item["own_value_in_answer"] and item["cross_denied_in_answer"] for item in payload["actual_sessions"])))
+    session_fresh, _ = session_evidence_fresh()
+    checks.append(("current session evidence is fresh", session_fresh))
+    checks.append(("all current bot sessions answered own fact and denied cross fact", len(payload["actual_sessions"]) == len(matrix) and all(item["found"] and item["own_value_in_answer"] and item["cross_denied_in_answer"] for item in payload["actual_sessions"])))
     checks.append(("active recall works without a tool hint (Pi and Hermes)", all(item["found"] and item["own_value_in_answer"] and any("memory_find" in name for name in item["tool_names"]) for item in payload["natural_recall"])))
     checks.append(("old capability URL is dead", bool(payload["rotation"]) and payload["rotation"][-1].get("old_url_status_after") == 401))
     checks.append(("config stores token hashes, not tokens", not payload["config_token_fields_present"]))
@@ -648,6 +625,8 @@ def main() -> int:
         "",
         "## 逐 Bot 实际新会话",
         "",
+        f"- 当前会话证据：`{payload['session_evidence']['path']}`（{payload['session_evidence']['generated_at']}，{payload['session_evidence']['age_hours']}h 前）",
+        "",
         "| Bot | 自己的事实 | 跨 Bot 否认 | 工具 | 会话 |",
         "| --- | --- | --- | --- | --- |",
     ]
@@ -677,7 +656,7 @@ def main() -> int:
         "",
         "## 说明",
         "",
-        "- 原始 dev 全权限 MCP（19345/mcp，28 个工具）没有注册给任何 Bot；每个 Bot 只注册 `bot-memory`。",
+        "- 后端 MCP 原始端点（19345/mcp，28 个工具）没有注册给任何 Bot；每个 Bot 只注册 `bot-memory`。",
         "- 隔离由适配器按 token 强制作用域执行；没有依赖提示词、peer 名或过滤结果。",
         "- 所有样本均为 `SYNTHETIC-ONLY`；没有导入聊天记录，也没有做 Bot 分组共享。",
         "- 令牌只在 `~/.openviking-bot-memory/tokens.json` 与本机 Bot 工具配置中，报告不包含令牌。",

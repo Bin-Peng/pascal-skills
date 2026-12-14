@@ -3,7 +3,7 @@
 
 Run with the pilot venv, which supplies the MCP package:
 
-    ~/openviking-pilot/venv/bin/python -m unittest discover -s pilot/openviking/bots/tests -v
+    "$HOME/Library/Application Support/OpenVikingPilot/venv/bin/python" -m unittest discover -s pilot/openviking/bots/tests -v
 """
 
 from __future__ import annotations

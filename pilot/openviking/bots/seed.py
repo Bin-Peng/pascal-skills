@@ -56,51 +56,50 @@ async def call(token: str, tool: str, args: dict):
                 return {"raw": text}
 
 
-async def ensure(bot_id: str, token: str, name: str, title: str, value: str, codeword: str) -> dict:
-    relay = await call(token, "memory_find", {"query": title})
-    if relay.get("error"):
-        raise SystemExit(f"adapter error for {name}: {relay['error']}")
-    if not relay.get("total"):
-        proposal = await call(
-            token,
-            "memory_propose",
-            {"title": title, "content": f"SYNTHETIC-ONLY: The {title} for this bot is {value}."},
-        )
-        if "proposal_id" not in proposal:
-            raise SystemExit(f"propose failed for {name}: {proposal}")
-        written = await call(
-            token,
-            "memory_commit",
-            {"proposal_id": proposal["proposal_id"], "confirmed": True},
-        )
-        if written.get("status") != "written":
-            raise SystemExit(f"commit failed for {name}: {written}")
-        relay_uri = written.get("uri")
-    else:
-        relay_uri = relay["matches"][0]["uri"]
+async def find_with_value(token: str, query: str, needle: str) -> str | None:
+    result = await call(token, "memory_find", {"query": query})
+    if result.get("error"):
+        raise SystemExit(f"adapter error while finding {query!r}: {result['error']}")
+    for hit in result.get("matches") or []:
+        uri = hit.get("uri")
+        if not uri:
+            continue
+        page = await call(token, "memory_read", {"uri": uri})
+        if needle in str(page.get("content") or ""):
+            return uri
+    return None
 
-    found_code = await call(token, "memory_find", {"query": codeword})
-    if not found_code.get("total"):
-        proposal = await call(
-            token,
-            "memory_propose",
-            {
-                "title": f"Codeword {codeword}",
-                "content": f"SYNTHETIC-ONLY: This bot's audit codeword is {codeword}.",
-            },
-        )
-        if "proposal_id" not in proposal:
-            raise SystemExit(f"codeword propose failed for {name}: {proposal}")
-        written = await call(
-            token,
-            "memory_commit",
-            {"proposal_id": proposal["proposal_id"], "confirmed": True},
-        )
-        if written.get("status") != "written":
-            raise SystemExit(f"codeword commit failed for {name}: {written}")
-        codeword_uri = written.get("uri")
-    else:
-        codeword_uri = found_code["matches"][0]["uri"]
+
+async def write_if_missing(token: str, name: str, kind: str, title: str, content: str, needle: str) -> str:
+    existing = await find_with_value(token, title, needle)
+    if existing:
+        return existing
+    proposal = await call(token, "memory_propose", {"title": title, "content": content})
+    if "proposal_id" not in proposal:
+        raise SystemExit(f"{kind} propose failed for {name}: {proposal}")
+    written = await call(token, "memory_commit", {"proposal_id": proposal["proposal_id"], "confirmed": True})
+    if written.get("status") != "written":
+        raise SystemExit(f"{kind} commit failed for {name}: {written}")
+    return written.get("uri", "")
+
+
+async def ensure(bot_id: str, token: str, name: str, title: str, value: str, codeword: str) -> dict:
+    relay_uri = await write_if_missing(
+        token,
+        name,
+        "relay",
+        title,
+        f"SYNTHETIC-ONLY: The {title} for this bot is {value}.",
+        value,
+    )
+    codeword_uri = await write_if_missing(
+        token,
+        name,
+        "codeword",
+        f"Codeword {codeword}",
+        f"SYNTHETIC-ONLY: This bot's audit codeword is {codeword}.",
+        codeword,
+    )
     return {
         "name": name,
         "title": title,
@@ -124,8 +123,9 @@ async def main() -> int:
     for index, principal in enumerate(principals[: len(FACTS)]):
         bot_id = principal["bot_id"]
         name = principal.get("name") or bot_id
-        title, value = FACTS[index]
         old = previous.get(bot_id) or {}
+        title = old.get("title") or FACTS[index][0]
+        value = old.get("value") or FACTS[index][1]
         codeword = old.get("codeword") or f"QX-{secrets.token_hex(4).upper()}"
         matrix[bot_id] = await ensure(bot_id, tokens[bot_id], name, title, value, codeword)
         print(f"seeded {index + 1}/{min(len(principals), len(FACTS))}")

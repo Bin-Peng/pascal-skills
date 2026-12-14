@@ -12,8 +12,8 @@ target is ``default`` / ``bot-memory``.  Changing it would point the adapter at
 an empty resources tree.
 
 Usage:
-    ~/openviking-pilot/venv/bin/python setup_api_key.py
-    ~/openviking-pilot/venv/bin/python setup_api_key.py --check
+    "$HOME/Library/Application Support/OpenVikingPilot/venv/bin/python" setup_api_key.py
+    "$HOME/Library/Application Support/OpenVikingPilot/venv/bin/python" setup_api_key.py --check
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SERVICE_HOME = Path(os.environ.get("OPENVIKING_PILOT_HOME", "~/openviking-pilot")).expanduser()
+SERVICE_HOME = Path(os.environ.get("OPENVIKING_RUNTIME_HOME", str(Path.home() / "Library" / "Application Support" / "OpenVikingPilot"))).expanduser()
 ROOT_KEY_FILE = SERVICE_HOME / "config" / "root-api-key"
 ADAPTER_HOME = Path(os.environ.get("OV_BOT_MEMORY_HOME", "~/.openviking-bot-memory")).expanduser()
 ADAPTER_KEY_FILE = ADAPTER_HOME / "backend-api-key"

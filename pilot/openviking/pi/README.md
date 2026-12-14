@@ -35,7 +35,7 @@ pilot/openviking/pi/
 cd pilot/openviking
 
 # 0) 服务不可达时按部署 README 恢复（只在本机环回）
-cd ~/openviking-pilot && ./start.sh && cd -
+cd "$HOME/src/openviking-pilot" && ./start.sh && cd -
 
 # 1) 种固定合成作用域（v1 → v2，验证概览刷新）
 OV_PILOT_ENABLED=1 python3 pi/seed_recall.py
@@ -106,5 +106,5 @@ Source: `viking://resources/ov-pilot-pascal-skills/pi-recall/project-facts.md/pr
 
 - 验证的是隔离配置下的试点路径，不是默认 Pi 用户配置；要让真实默认新会话自动召回，仍需显式把 `openviking` 加入 Pi 的用户级或项目级 `mcp.json` 并评审规则。
 - `--no-session` 保证每次都是新会话，但不保留 Pi 会话文件；证据以 JSONL/artifacts 为准。
-- `unreachable` 用例实际执行了 `~/openviking-pilot/stop.sh` 停掉 19345/19346，Pi 回合结束后再用 `start.sh` 恢复；不是仅关闭一个未使用端口。
+- `unreachable` 用例实际执行了 `$HOME/src/openviking-pilot/stop.sh` 停掉 19345/19346，Pi 回合结束后再用 `start.sh` 恢复；不是仅关闭一个未使用端口。
 - 本轮未启用写入/记忆捕获，也未做分组共享。
