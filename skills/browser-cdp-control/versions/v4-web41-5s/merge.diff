@@ -1,0 +1,1171 @@
+--- baseline/ego_lite_vm.py	2026-12-16 03:37:35
++++ candidate/ego_lite_vm.py	2026-12-16 03:49:33
+@@ -44,8 +44,10 @@
+ from __future__ import annotations
+ 
+ import base64
++import hashlib
+ import json
+ import os
++import re
+ import signal
+ import subprocess
+ import sys
+@@ -186,7 +188,10 @@
+ 
+ 
+ RUNNER_JS = r"""
+-const REQ = JSON.parse(Buffer.from('__REQ_B64__', 'base64').toString('utf8'));
++// REQ 由传输层提供：fast 路径在前缀里写 globalThis.__EGO_REQ；
++// 旧 PowerShell 路径把整份 base64 内联替换 __REQ_B64__。两条路共用这一份源码。
++const REQ = globalThis.__EGO_REQ ||
++  JSON.parse(Buffer.from('__REQ_B64__', 'base64').toString('utf8'));
+ const NAME = REQ.space || 'scb-kibana';
+ // Monotonic clock: the guest VM suspends and its wall clock jumps (measured:
+ // guestTotal=912169 against hostWall=18.2s). performance.now() cannot go
+@@ -468,7 +473,736 @@
+     return " ".join(parts)
+ 
+ 
+-def run_request(request: dict, timeout: float = DEFAULT_OP_TIMEOUT) -> dict:
++
++# ---------------------------------------------------------------------------
++# Fast transport（候选 v2）：把「脚本传输 + guest 外壳 + 回传」压到最小，
++# 并保证**请求内容永不进入任何进程命令行或日志**（只走 guest 文件）。
++#
++# 一次批次的 VMCI 调用（每次调用 = 一次 vmrun）：
++#   暖：push(本批 js) + run(cmd bat) + pull(原始 out)          -> 3 次
++#   冷：+ mkdir + push(常量 bat)                              -> 5 次
++# 对照（原 PowerShell 路径）：put(wrapper.ps1) + runProgramInGuest(powershell) + get
++#   —— 外壳脚本里内联了整份请求，且 PS 的 ReadToEndAsync 要等 ego 的管道句柄关闭。
++#
++# 语义保留：
++#   * 预算表仍是 budget_ms() 那四个数字；page_abort < ego_eval < guest_wait < host_bound。
++#   * 结果整段回传（ego 的 stdout+stderr 落同一个 out 文件），宿主解析最后一条
++#     EGO_RESULT= 行；失败时这段 stderr 就是诊断证据。
++#   * 目标保护、动作语义由调用方传进来的 runner_js 决定（ego_web 与单动作共用）。
++#   * **重试只在「确定未开始执行」时发生**：bat 在启动 ego 之前写 started 标记；
++#     标记不存在 => 一定没跑过（可以重推重跑一次）；标记存在但没有可解析结果
++#     => 结果不确定，一律不重放，直接报错并回传证据。
++#   * 超时回收：宿主 watchdog 仍按 timeout+HOST_PAD 对**整个进程组** SIGKILL；
++#     guest 侧期限由 runner 自己的批级 deadline + process.exit 保证（见 ego_web
++#     的 runner：到点把剩余动作标 skipped 并立即打印退出），因此 ego 的
++#     process 不会在宿主放弃后长期驻留。
++#   * 缓存有效性：guest 里的常量 bat 按内容哈希命名/校验；本批 js 每批重推，
++#     永不缓存；runner 在结果里回传 build=sha256(runner 源) 前 16 位，宿主比对，
++#     证明「跑的就是我发的那一份」，陈旧 runner 不会被当成本批结果。
++# ---------------------------------------------------------------------------
++FAST_GUEST_SUBDIR = "ego5s-v4"
++# 单变量开关：1 = 结果与控制记录用「分帧单文件」（少一次回传/删除）；0 = 旧的两文件
++FAST_FRAME = os.environ.get("EGO_LITE_FRAME", "1") == "1"
++FAST_STATE_PATH = os.environ.get(
++    "EGO_FAST_STATE", str(Path.home() / ".cache/ego-lite-fast/guest-state.json"))
++# 启动方式只有一种：guest 侧 fail-closed 外壳（bat）。
++# 内联 cmd 管道实测与 bat 同价（run 1.41-1.55s vs 1.41-1.53s），只省一次性 0.6s 冷部署，
++# 却需要 guest 侧解析 8.3 短路径（多两次 VMCI 调用）或带引号的命令行（v1 已证明易碎），
++# 按「无实质收益即弃用」不采用。
++
++# bat 只接收**路径**（js / out / started 标记），不含任何请求数据。
++FAST_BAT = r"""@echo off
++setlocal
++set "O=%~2"
++set "M=%~3"
++set "C=%~4"
++del /f /q "%O%" 2>nul
++del /f /q "%M%" 2>nul
++del /f /q "%C%" 2>nul
++> "%M%" echo EGO5S_START 2>nul
++rem --- fail-closed gate: verify by CONTENT (if exist is true for dirs; echo keeps errorlevel). ---
++rem --- exit 91 means no action could have run. ASCII only: cmd reads the OEM codepage. ---
++type "%M%" 2>nul | find "EGO5S_START" >nul 2>nul
++if errorlevel 1 ( del /f /q "%O%" 2>nul & exit /b 91 )
++type "%~1" | "__EGO_EXE__" nodejs > "%O%" 2>&1
++rem --- per-request reclaim: delete ONLY this call's own files, by name. ---
++del /f /q "%~1" 2>nul
++del /f /q "%M%" 2>nul
++rem --- control record: written ONLY after confirming both files are really gone. ---
++rem --- the result body is never used as the criterion (a page may print the same text). ---
++set "JSG=1"
++set "MKG=1"
++if exist "%~1" set "JSG=0"
++if exist "%M%" set "MKG=0"
++if "%JSG%%MKG%"=="11" ( > "%C%" echo EGO5S_CTL ok=1 js_gone=1 marker_gone=1 ) else ( > "%C%" echo EGO5S_CTL ok=0 js_gone=%JSG% marker_gone=%MKG% )
++rem --- framed trailer (single-file variant): nonce + exact body length + ctl flags. ---
++rem --- written by this shell AFTER ego exited; the host binds it by offset+nonce, ---
++rem --- so a page cannot forge it (its text lands inside the declared body). ---
++for %%A in ("%O%") do set "BODYLEN=%%~zA"
++>> "%O%" echo EGO5S_FRAME %~n1 %BODYLEN% %JSG% %MKG%
++exit /b 0""".replace("__EGO_EXE__", EGO_EXE)
++
++_FAST = {"guest_dir": None, "dir_ok": False, "bat_sha": None, "loaded": False}
++
++
++def _fast_state_load() -> None:
++    """从状态文件恢复「guest 传输事实」（目录/哈希/可用性），省掉每次调用的 2 次探测。
++
++    这里只有路径与哈希：不含请求内容、不含凭据。状态是**提示**而非结果缓存，
++    正确性由两处兜底：started 标记不存在的重推重试、以及 runner 回传的 build 比对。
++    """
++    if _FAST["loaded"]:
++        return
++    _FAST["loaded"] = True
++    try:
++        st = json.loads(Path(FAST_STATE_PATH).read_text(encoding="utf-8"))
++    except Exception:
++        return
++    if isinstance(st, dict):
++        cached = st.get("guest_dir") or None
++        # 缓存有效性：只接受**属于当前子目录**的缓存。旧版本子目录（ego5s-v2/v3）留下的
++        # 路径必须丢弃，否则会一直用旧目录（本轮实测到这个真实缺陷）。
++        if cached and cached.rstrip("\\").endswith(FAST_GUEST_SUBDIR):
++            _FAST["guest_dir"] = cached
++            _FAST["dir_ok"] = bool(st.get("dir_ok"))
++            _FAST["bat_sha"] = st.get("bat_sha") or None
++
++
++def _fast_state_save() -> None:
++    try:
++        p = Path(FAST_STATE_PATH)
++        p.parent.mkdir(parents=True, exist_ok=True)
++        tmp = p.with_suffix(".tmp")
++        tmp.write_text(json.dumps({"guest_dir": _FAST["guest_dir"],
++                                   "dir_ok": _FAST["dir_ok"],
++                                   "bat_sha": _FAST["bat_sha"]}, ensure_ascii=False),
++                       encoding="utf-8")
++        tmp.replace(p)
++    except Exception:
++        pass
++
++
++def _fast_state_reset() -> None:
++    _FAST.update({"dir_ok": False, "bat_sha": None})
++    _fast_state_save()
++_VM_SH_S = str(VM).replace('"', '\\"')
++
++
++def _fast_boot() -> str:
++    """复用 win-vm-toolkit 的配置加载与 vr()/put_f()/get_f()，不改 vm.sh。
++
++    显式的前置断言：vm.sh 不可读、或载入后 vr 不是函数 -> 直接以 BOOT_FAIL 退出，
++    这样「启动失败」是 shell 层的可判读错误，不会被误当成「guest 侧没有残留」。
++    """
++    return ('set -uo pipefail\n'
++            'if [ ! -r "%s" ]; then echo "BOOT_FAIL: vm.sh not readable" >&2; exit 97; fi\n'
++            'source <(sed \'/^load_cfg$/,$d\' "%s") || { echo "BOOT_FAIL: source" >&2; exit 97; }\n'
++            'SD="$(cd "$(dirname "%s")" && pwd -P)"\n'
++            'load_cfg >/dev/null 2>&1 || { echo "BOOT_FAIL: load_cfg" >&2; exit 98; }\n'
++            'type -t vr >/dev/null || { echo "BOOT_FAIL: vr undefined" >&2; exit 98; }\n'
++            % (_VM_SH_S, _VM_SH_S, _VM_SH_S))
++
++
++def _fast_sh(script: str, timeout: float):
++    """跑一段带 load_cfg/vr()/put_f()/get_f() 的 bash；上界与进程组回收同 _run_bounded。
++
++    _run_bounded 返回 (stdout, stderr, rc)，这里包成 CompletedProcess 便于阅读。
++    """
++    out, err, rc = _run_bounded(["bash", "-c", _fast_boot() + script],
++                                timeout, "fast_vmci")
++    return subprocess.CompletedProcess(["bash"], rc, out, err)
++
++
++def _fast_q(s: str) -> str:
++    return "'" + str(s).replace("'", "'\\''") + "'"
++
++
++def _fast_ms(t0: float) -> int:
++    return int(round((time.monotonic() - t0) * 1000))
++
++
++def _fast_resolve_dir(timeout: float) -> str:
++    _fast_state_load()
++    if _FAST["guest_dir"]:
++        return _FAST["guest_dir"]
++    r = _fast_sh('echo "$GTMP"\n', timeout)
++    gtmp = (r.stdout or "").strip().splitlines()[-1] if (r.stdout or "").strip() else ""
++    if not gtmp:
++        raise EgoLiteGuestError("cannot resolve guest TEMP: %s" % (r.stderr or "")[-300:])
++    _FAST["guest_dir"] = gtmp.rstrip("\\") + "\\" + FAST_GUEST_SUBDIR
++    _fast_state_save()
++    return _FAST["guest_dir"]
++
++
++def _fast_ensure_dir(gdir: str, timeout: float) -> None:
++    if _FAST["dir_ok"]:
++        return
++    r = _fast_sh('D=%s\n'
++                 'vr directoryExistsInGuest "$VMX" "$D" 2>&1 | grep -q "The directory exists" '
++                 '&& { echo DIR_OK; exit 0; }\n'
++                 'vr createDirectoryInGuest "$VMX" "$D" >/dev/null 2>&1\n'
++                 'vr directoryExistsInGuest "$VMX" "$D" 2>&1 | grep -q "The directory exists" '
++                 '&& echo DIR_OK || echo DIR_FAIL\n' % _fast_q(gdir), timeout)
++    if "DIR_OK" not in (r.stdout or ""):
++        raise EgoLiteGuestError("guest dir create failed: %s | %s"
++                                % ((r.stdout or "").strip()[-160:], (r.stderr or "")[-200:]))
++    _FAST["dir_ok"] = True
++    _fast_state_save()
++
++
++def _fast_push_text(text: str, guest_name: str, gdir: str, timeout: float) -> None:
++    with tempfile.TemporaryDirectory(prefix="ego-fast-") as tmp:
++        lp = Path(tmp) / guest_name
++        lp.write_bytes(text.encode("utf-8"))
++        r = _fast_sh("put_f %s %s >/dev/null 2>&1 && echo OK || echo FAIL\n"
++                     % (_fast_q(str(lp)), _fast_q("%s\\%s" % (gdir, guest_name))), timeout)
++    if "OK" not in (r.stdout or ""):
++        raise EgoLiteGuestError("push failed: %s (%s)"
++                                % (guest_name, (r.stderr or "")[-200:]))
++
++
++def _fast_ensure_bat(gdir: str, timeout: float) -> None:
++    sha = hashlib.sha256(FAST_BAT.encode("utf-8")).hexdigest()[:16]
++    if _FAST["bat_sha"] == sha:
++        return
++    _fast_push_text(FAST_BAT, "fast.bat", gdir, timeout)
++    _FAST["bat_sha"] = sha
++    _fast_state_save()
++
++
++def _fast_pull(guest_path: str, timeout: float):
++    with tempfile.TemporaryDirectory(prefix="ego-fast-") as tmp:
++        lp = Path(tmp) / "out.txt"
++        r = _fast_sh("get_f %s %s >/dev/null 2>&1 && echo OK || echo FAIL\n"
++                     % (_fast_q(guest_path), _fast_q(str(lp))), timeout)
++        if "OK" not in (r.stdout or ""):
++            return None, (r.stderr or "").strip()[-300:]
++        return lp.read_bytes(), None
++
++
++def _fast_exists(guest_path: str, timeout: float) -> bool:
++    r = _fast_sh('vr fileExistsInGuest "$VMX" %s 2>&1\n' % _fast_q(guest_path),
++                 max(5.0, timeout / 3.0))
++    return "The file exists." in (r.stdout or "")
++
++
++def _fast_parse(raw: bytes):
++    """从合并输出里取最后一条 EGO_RESULT= 行（宿主侧取代 ConvertFrom-Json）。"""
++    if not raw:
++        return None, "empty out file"
++    text = raw.decode("utf-8", "replace").lstrip("\ufeff")
++    lines = [l for l in text.splitlines() if l.startswith("EGO_RESULT=")]
++    if not lines:
++        tail = " | ".join(text.strip().splitlines()[-4:])[:400]
++        return None, "no EGO_RESULT line; tail=%s" % tail
++    try:
++        payload = json.loads(lines[-1][len("EGO_RESULT="):])
++    except ValueError as exc:
++        return None, "json parse error: %s :: %s" % (exc, lines[-1][:300])
++    if not isinstance(payload, dict) or not isinstance(payload.get("ok"), bool):
++        return None, "invalid envelope: %s" % lines[-1][:300]
++    return payload, None
++
++
++# ===========================================================================
++# v4：B1/B2/B3 修复
++#  B1 每次调用（成功或异常、含最后一次）都**限时回收本次**的 js/out/marker；
++#     正常路径由 guest 外壳自删 js+marker、宿主在回传后立刻删 out（都在同一次调用内），
++#     异常路径由 `_fast_reclaim` 按名回收（同名三个文件，外加有界超时）。
++#  B2 只删**本批 nonce** 对应的文件名，不做任何通配删除；别的批次的哨兵不会被碰。
++#  B3 诊断只输出白名单元数据（字节数/布尔/枚举/白名单前缀的短片段），正文一律 <redacted>；
++#     覆盖异常链、guest stderr 与批处理错误三处。
++# ===========================================================================
++CLEAN_SENTINEL = "EGO5S_CLEANED"   # v41：仅作历史常量保留，**不再作为清理判据**
++# 诊断允许保留前缀的白名单（其余一律 <redacted>）。注意 "JavaScript evaluation failed"
++# 后面会跟 `; expression: <整条表达式>`，必须在该分隔符处截断。
++DIAG_PREFIX_WHITELIST = (
++    "fast path", "batch_deadline", "host not allowed", "target_not_found",
++    "target_url_not_found", "target_url_ambiguous", "no_page", "unknown op",
++    "JavaScript evaluation failed", "net::", "ERR_", "EGO5S_", "invalid or missing",
++    "vmci_round_trip_timeout", "page.",
++)
++DIAG_CUT_MARKERS = ("; expression:", "; page:", "; last URL", "; available=")
++
++
++def _fast_sanitize(text, limit: int = 160) -> str:
++    """诊断文本白名单化：只留首行、只留白名单前缀、截断可疑的附带正文。"""
++    s = str(text or "").strip()
++    if not s:
++        return ""
++    s = s.splitlines()[0]
++    for mark in DIAG_CUT_MARKERS:
++        if mark in s:
++            s = s.split(mark)[0]
++    s = re.sub(r"[^\x20-\x7e]", "?", s)
++    if not s.startswith(DIAG_PREFIX_WHITELIST):
++        return "<redacted>"
++    # 白名单只保护**前缀本身**：`JavaScript evaluation failed at line 0, column 6: Error: <正文>`
++    # 这类消息的尾巴可能带页面/数据，必须在第一个冒号或 " at line " 处截断。
++    if s.startswith("JavaScript evaluation failed"):
++        return "JavaScript evaluation failed"
++    if s.startswith("net::"):
++        m = re.match(r"net::([A-Z_]{3,40})", s)
++        return "net::" + m.group(1) if m else "net::<redacted>"
++    for cut in (":", " at line ", " at ", " -> "):
++        if cut in s:
++            s = s.split(cut)[0]
++    return s[:limit]
++
++
++def _fast_parse_kind(err) -> str:
++    """把解析失败原因压成枚举（不含任何正文）。"""
++    e = str(err or "")
++    for kind, needle in (("no_result_line", "no EGO_RESULT line"),
++                         ("bad_json", "json parse error"),
++                         ("bad_envelope", "invalid envelope"),
++                         ("nonce_mismatch", "nonce mismatch"),
++                         ("build_mismatch", "build mismatch"),
++                         ("empty_out", "empty out file")):
++        if needle in e:
++            return kind
++    return "other"
++
++
++def _fast_diag_meta(gdir: str, out_name: str, names, timeout: float, rc="?",
++                    raw=None, begin_seen=None, stderr_text=None,
++                    extra_err=None) -> dict:
++    """**只**返回白名单元数据：字节数/布尔/枚举/短片段。绝不返回页面或 ES 正文。"""
++    meta = {"rc": str(rc)}
++    if raw is not None:
++        text = raw.decode("utf-8", "replace")
++        meta.update({"out_bytes": len(raw), "out_lines": len(text.splitlines()),
++                     "has_result_line": any(l.startswith("EGO_RESULT=")
++                                            for l in text.splitlines()),
++                     "has_begin_line": begin_seen,
++                     "has_clean_sentinel": CLEAN_SENTINEL in text})
++    if stderr_text:
++        meta["stderr_bytes"] = len(str(stderr_text))
++        meta["stderr_kind"] = _fast_sanitize(stderr_text, 80)
++    if extra_err:
++        meta["error_kind"] = _fast_parse_kind(extra_err)
++        meta["error_head"] = _fast_sanitize(extra_err)
++    probes = []
++    for n in names:
++        try:
++            probes.append([n.rsplit(".", 1)[-1], bool(_fast_exists("%s\\%s" % (gdir, n), timeout))])
++        except Exception:  # noqa: BLE001 - 探测失败不掩盖原错
++            probes.append([n.rsplit(".", 1)[-1], None])
++    meta["present"] = dict(probes)
++    return meta
++
++
++def _fast_reclaim(gdir: str, names, timeout: float, nonce: str = "",
++                  execution_ended: bool = True, attempts: int = 3) -> dict:
++    """回收**本批**文件：只删 nonce 前缀的自己的名字，删完用目录清单核验。
++
++    * 只在「执行已确认结束」且「残留归属可证（文件名以本批 nonce 开头）」时才限时重试；
++      超时/执行状态未知时只做**一次**尽力删除，并明确标 unverified，绝不谎称已清理。
++    * 从不扫/清共享目录：只按名删，核验只统计本批 nonce 前缀。
++    """
++    t0 = time.monotonic()
++    bound = max(6.0, min(float(timeout) / 2.0, 12.0))
++    pref = nonce or (names[0].rsplit(".", 1)[0] if names else "")
++    hist = []
++    max_try = attempts if execution_ended else 1
++    leftover, probe_err = [], None
++    for i in range(max_try):
++        script = "".join('vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1\n'
++                         % _fast_q("%s\\%s" % (gdir, n)) for n in names)
++        script += 'vr listDirectoryInGuest "$VMX" %s 2>&1\n' % _fast_q(gdir)
++        try:
++            r = _fast_sh(script, bound)
++        except EgoLiteGuestError as exc:
++            hist.append({"try": i + 1, "probe": "sh_failed", "error": str(exc)[:120]})
++            probe_err = str(exc)[:160]
++            break
++        txt = (r.stdout or "").replace("\r", "")
++        if r.returncode != 0 or "Directory list:" not in txt:
++            # 探测本身失败：绝不当成「无残留」
++            hist.append({"try": i + 1, "probe": "failed", "rc": r.returncode,
++                         "stderr": (r.stderr or "").strip()[-120:]})
++            probe_err = (r.stderr or "").strip()[-160:] or "no directory listing"
++            leftover = []
++            break
++        listing = [ln.strip() for ln in txt.splitlines()
++                   if ln.strip() and not ln.startswith(("Directory list", "The ", "Error"))]
++        leftover = sorted({n for n in listing if pref and n.startswith(pref)})
++        hist.append({"try": i + 1, "leftover": leftover})
++        if not leftover:
++            break
++        if i + 1 < max_try:
++            time.sleep(0.4)          # 限时重试：文件可能刚被 guest 释放
++    if probe_err:
++        state = "unverified"
++    elif not leftover:
++        state = "cleaned"
++    else:
++        state = "not_cleaned" if execution_ended else "unverified"
++    return {"ok": state == "cleaned", "state": state, "ms": _fast_ms(t0),
++            "bounded_s": bound, "attempted": list(names), "leftover": leftover,
++            "tries": hist, "execution_ended": bool(execution_ended),
++            "probe_error": probe_err, "not_cleaned": bool(leftover) or bool(probe_err),
++            "errors": (["probe:%s" % probe_err] if probe_err else
++                       ([] if not leftover else ["leftover:%s" % ",".join(leftover)])),
++            # 执行状态未知时，即使此刻看空了也可能迟到写盘
++            "may_reappear": not execution_ended}
++
++
++def _fast_finish(gdir: str, out_name: str, names, nonce: str, timeout: float):
++    """回传 + 删除本批 out/ctl + 用**目录清单**核验本批文件全都不在。
++
++    判据只用「guest 目录里是否还存在本批 nonce 前缀的文件」+「控制记录是否由 guest
++    在确认两文件消失后写出」。结果正文一律不参与清理判定（页面可以打印同样的字符串）。
++    """
++    t0 = time.monotonic()
++    out_path = "%s\\%s" % (gdir, out_name)
++    ctl_name = "%s.ctl" % nonce
++    ctl_path = "%s\\%s" % (gdir, ctl_name)
++    with tempfile.TemporaryDirectory(prefix="ego-fast-") as tmp:
++        lp = Path(tmp) / "out.txt"
++        lc = Path(tmp) / "ctl.txt"
++        script = (
++            "get_f %s %s >/dev/null 2>&1 && echo GET_OUT || echo MISS_OUT\n"
++            "get_f %s %s >/dev/null 2>&1 && echo GET_CTL || echo MISS_CTL\n"
++            'vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1; echo DEL_OUT_RC=$?\n'
++            'vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1; echo DEL_CTL_RC=$?\n'
++            'vr listDirectoryInGuest "$VMX" %s 2>&1\n'
++            % (_fast_q(out_path), _fast_q(str(lp)), _fast_q(ctl_path), _fast_q(str(lc)),
++               _fast_q(out_path), _fast_q(ctl_path), _fast_q(gdir)))
++        r = _fast_sh(script, timeout)
++        raw = lp.read_bytes() if lp.exists() else None
++        ctl = lc.read_text(encoding="utf-8", errors="replace") if lc.exists() else None
++    out = r.stdout or ""
++    listing = [ln.strip() for ln in out.replace("\r", "").splitlines()
++               if ln.strip() and not ln.startswith(("Directory list", "GET_", "MISS_", "DEL_",
++                                                    "The ", "Error"))]
++    leftover = sorted({n for n in listing if n.startswith(nonce)})
++    ctl_txt = (ctl or "").strip()
++    ctl_present = ctl is not None
++    ctl_ok = ctl_present and "ok=1" in ctl_txt
++    rec = {"ctl_present": ctl_present, "ctl_ok": ctl_ok,
++           "ctl_text": ctl_txt[:80], "leftover": leftover,
++           "out_pulled": raw is not None,
++           "list_entries": len(listing), "ms": _fast_ms(t0)}
++    rec["ok"] = bool(ctl_ok and not leftover)
++    if not rec["ok"] and leftover:
++        # 兜底：只删本批 nonce 前缀的文件，然后重新列目录核验（失败/迟写才走这里）
++        fix = "".join('vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1\n'
++                      % _fast_q("%s\\%s" % (gdir, n)) for n in leftover)
++        fix += 'vr listDirectoryInGuest "$VMX" %s 2>&1\n' % _fast_q(gdir)
++        r2 = _fast_sh(fix, timeout)
++        l2 = [ln.strip() for ln in (r2.stdout or "").replace("\r", "").splitlines()
++              if ln.strip() and not ln.startswith(("Directory list", "The ", "Error"))]
++        rec["fallback_left"] = sorted({n for n in l2 if n.startswith(nonce)})
++        rec["fallback_ok"] = not rec["fallback_left"]
++        rec["ok"] = bool(ctl_ok and rec["fallback_ok"])
++        rec["ms"] = _fast_ms(t0)
++    if not ctl_present:
++        rec["reason"] = "ctl_missing"
++    elif not ctl_ok:
++        rec["reason"] = "ctl_reports_not_gone"
++    elif rec.get("leftover") and not rec.get("fallback_ok", False):
++        rec["reason"] = "leftover_present"
++    return raw, (None if raw is not None else "pull_failed"), rec
++
++
++FRAME_TAG = b"EGO5S_FRAME "
++
++
++def _fast_parse_frame(raw: bytes, nonce: str):
++    """校验分帧尾：必须**最后一条**、nonce 一致、且声明长度等于尾行起始偏移。"""
++    if not raw:
++        return None, "empty"
++    off = raw.rfind(FRAME_TAG)
++    if off < 0:
++        return None, "frame_missing"
++    line = raw[off:].split(b"\n")[0].strip()
++    parts = line.split()
++    if len(parts) != 5 or parts[0] != b"EGO5S_FRAME":
++        return None, "frame_malformed"
++    try:
++        declared = int(parts[2])
++    except ValueError:
++        return None, "frame_malformed"
++    if parts[1].decode("utf-8", "replace") != nonce:
++        return None, "frame_nonce_mismatch"
++    if off != declared:
++        return None, "frame_offset_mismatch"
++    return {"nonce": nonce, "body_len": declared,
++            "js_gone": parts[3] == b"1", "marker_gone": parts[4] == b"1"}, None
++
++
++def _fast_finish_framed(gdir: str, out_name: str, nonce: str, timeout: float):
++    """分帧单文件：回传一次 -> 校验尾 -> 删该文件 -> 列目录核验。"""
++    t0 = time.monotonic()
++    out_path = "%s\\%s" % (gdir, out_name)
++    with tempfile.TemporaryDirectory(prefix="ego-fast-") as tmp:
++        lp = Path(tmp) / "out.txt"
++        script = ("get_f %s %s >/dev/null 2>&1 && echo GET_OUT || echo MISS_OUT\n"
++                  'vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1; echo DEL_OUT_RC=$?\n'
++                  'vr deleteFileInGuest "$VMX" %s >/dev/null 2>&1; echo DEL_CTL_RC=$?\n'
++                  'vr listDirectoryInGuest "$VMX" %s 2>&1\n'
++                  % (_fast_q(out_path), _fast_q(str(lp)), _fast_q(out_path),
++                     _fast_q("%s\\%s.ctl" % (gdir, nonce)), _fast_q(gdir)))
++        r = _fast_sh(script, timeout)
++        raw = lp.read_bytes() if lp.exists() else None
++    txt = (r.stdout or "").replace("\r", "")
++    if r.returncode != 0 or "Directory list:" not in txt:
++        return raw, "probe_failed", {"ok": False, "state": "unverified",
++                                     "probe_error": (r.stderr or "").strip()[-160:]}
++    listing = [ln.strip() for ln in txt.splitlines()
++               if ln.strip() and not ln.startswith(("Directory list", "The ", "Error",
++                                                    "GET_", "MISS_", "DEL_"))]
++    leftover = sorted({n for n in listing if n.startswith(nonce)})
++    frame, ferr = _fast_parse_frame(raw, nonce)
++    ctl_ok = bool(frame and frame["js_gone"] and frame["marker_gone"])
++    rec = {"ok": bool(ctl_ok and not leftover), "mode": "framed",
++           "frame": frame, "frame_error": ferr, "leftover": leftover,
++           "out_pulled": raw is not None, "ms": _fast_ms(t0),
++           "ctl_ok": ctl_ok, "ctl_present": frame is not None}
++    if not rec["ok"]:
++        rec["reason"] = ferr or ("leftover_present" if leftover else "ctl_reports_not_gone")
++        rec["state"] = "not_cleaned"
++    else:
++        rec["state"] = "cleaned"
++    return raw, (None if raw is not None else "pull_failed"), rec
++
++
++def run_request_fast(request: dict, timeout: float = DEFAULT_OP_TIMEOUT,
++                     runner_js: str = None, expect_build: str = None) -> dict:
++    """v4：与 v3 同语义，但每次调用都限时回收自己的文件（成功/异常/最后一次）。"""
++    ctx = _fast_prepare(request, timeout, runner_js, expect_build)
++    try:
++        ret = _fast_execute(ctx)
++    except EgoLiteGuestError as exc:
++        cl = _fast_reclaim(ctx["gdir"], ctx["names"], ctx["timeout"], ctx["nonce"])
++        if not cl["ok"]:
++            _progress("WARN guest cleanup incomplete after failure: %s"
++                      % json.dumps(cl, ensure_ascii=False))
++        raise EgoLiteGuestError("%s | cleanup=%s"
++                                % (str(exc), json.dumps(cl, ensure_ascii=False))) from exc
++    if not ret["used"]["cleanup"]["ok"]:
++        _progress("WARN guest cleanup incomplete: %s"
++                  % json.dumps(ret["used"]["cleanup"], ensure_ascii=False))
++    return ret
++
++
++def _fast_prepare(request, timeout, runner_js, expect_build) -> dict:
++    budget = check_budget(timeout)
++    t0 = time.monotonic()
++    nonce = "ego-fast-" + uuid.uuid4().hex
++    req = dict(request, allowed_hosts=ALLOWED_HOSTS, nonce=nonce)
++    body = runner_js if runner_js is not None else RUNNER_JS
++    sent_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
++    script = ("console.log('EGO_BEGIN=%s');\n" % nonce
++              + "globalThis.__EGO_REQ=" + json.dumps(req, ensure_ascii=False) + ";\n" + body)
++    stages = []
++    clock = {"t": time.monotonic()}
++
++    def _mark(name):
++        """阶段性耗时：每次记录「距上一次标记」的时长（mutable holder，避免闭包丢更新）。"""
++        now = time.monotonic()
++        stages.append({"stage": name, "ms": _fast_ms(clock["t"])})
++        clock["t"] = now
++        return now
++
++    gdir = _fast_resolve_dir(timeout)
++    _mark("resolve_dir")
++    names = ["%s.js" % nonce, "%s.out" % nonce, "%s.started" % nonce,
++             "%s.ctl" % nonce]
++    ctx = {"budget": budget, "t0": t0, "nonce": nonce, "req": req, "body": body,
++           "sent_sha": sent_sha, "script": script, "stages": stages,
++           "gdir": gdir, "names": names, "timeout": timeout,
++           "expect_build": expect_build, "mark": _mark, "attempts": []}
++    try:
++        _fast_ensure_dir(gdir, timeout)
++        _mark("ensure_dir")
++        _fast_ensure_bat(gdir, timeout)
++        # 阶段 1：提交前（可安全重试一次）。失败也要回收本次可能的半成品。
++        staged = False
++        for attempt in (1, 2):
++            try:
++                if attempt > 1:
++                    _fast_state_reset()
++                    _fast_ensure_dir(gdir, timeout)
++                _fast_ensure_bat(gdir, timeout)
++                _fast_push_text(script, names[0], gdir, timeout)
++                staged = True
++                if attempt == 1:
++                    _mark("push_script")
++                break
++            except EgoLiteGuestError as exc:
++                ctx["attempts"].append({"attempt": attempt, "phase": "stage",
++                                        "error": _fast_sanitize(exc, 120)})
++                if attempt == 2:
++                    raise EgoLiteGuestError(
++                        "fast path could not stage the batch script (execution never "
++                        "started; safe to retry by the caller); nonce=%s attempts=%s"
++                        % (nonce, json.dumps(ctx["attempts"]))) from exc
++                _progress("retry staging: execution had NOT been submitted")
++        if not staged:
++            raise EgoLiteGuestError("fast path staging failed; nonce=%s" % nonce)
++    except EgoLiteGuestError as exc:
++        cl = _fast_reclaim(gdir, names, timeout, nonce)
++        raise EgoLiteGuestError("%s | cleanup=%s"
++                                % (str(exc), json.dumps(cl, ensure_ascii=False))) from exc
++    return ctx
++
++
++def _fast_execute(ctx) -> dict:
++    """提交 -> 回传(+删 out) -> 解析 -> 校验。任何异常都已是「提交后」，绝不重放。"""
++    gdir, names, timeout = ctx["gdir"], ctx["names"], ctx["timeout"]
++    nonce, req, stages, mark = ctx["nonce"], ctx["req"], ctx["stages"], ctx["mark"]
++    js_path = "%s\\%s" % (gdir, names[0])
++    out_path = "%s\\%s" % (gdir, names[1])
++    mark_path = "%s\\%s" % (gdir, names[2])
++    ctl_path = "%s\\%s" % (gdir, names[3])
++    cmdline = ('vr runProgramInGuest "$VMX" -interactive '
++               '\'C:\\Windows\\System32\\cmd.exe\' /c "%s\\fast.bat" "%s" "%s" "%s" "%s" '
++               '>/dev/null 2>&1; echo "RUNRC=$?"\n'
++               % (gdir, js_path, out_path, mark_path, ctl_path))
++    ctx["attempts"].append({"attempt": 1, "phase": "submit", "launcher": "bat",
++                            "cmd_has_request": False})  # 命令行里只有路径
++    stage_t = time.monotonic()
++    try:
++        run = _fast_sh(cmdline, timeout + HOST_PAD_MS / 1000.0)
++    except EgoLiteGuestError as exc:
++        cl = _fast_reclaim(gdir, names, timeout, nonce, execution_ended=False)
++        meta = _fast_diag_meta(gdir, names[1], names, timeout, rc="watchdog",
++                               stderr_text=str(exc), extra_err=exc)
++        raise EgoLiteGuestError(
++            "fast path submit failed/unknown after submission; NOT replayed; "
++            "late_write_possible=true; execution_state=unknown; nonce=%s diag=%s cleanup=%s"
++            % (nonce, json.dumps(meta, ensure_ascii=False),
++               json.dumps(cl, ensure_ascii=False))) from exc
++    rc = [l for l in (run.stdout or "").splitlines() if l.startswith("RUNRC=")]
++    rc = rc[-1][6:] if rc else "unknown"
++    run_ms = _fast_ms(stage_t)
++    mark("run")
++    if FAST_FRAME:
++        raw, pull_err, cl_out = _fast_finish_framed(gdir, names[1], nonce, timeout)
++    else:
++        raw, pull_err, cl_out = _fast_finish(gdir, names[1], names, nonce, timeout)
++    mark("pull+out_delete")
++    begin_seen = bool(raw) and ("EGO_BEGIN=" + nonce).encode() in (raw or b"")
++    payload = None
++    perr = None
++    if raw is not None:
++        payload, perr = _fast_parse(raw)
++    ctx["attempts"][-1].update({"rc": rc, "run_ms": run_ms,
++                                "out_bytes": len(raw or b""),
++                                "pull": pull_err,
++                                "begin_line_seen": begin_seen,
++                                "stderr_bytes": len(run.stderr or ""),
++                                "stderr_kind": _fast_sanitize(run.stderr, 80)})
++    if payload is None:
++        _FAST["bat_sha"] = None
++        _FAST["dir_ok"] = False
++        _fast_state_save()
++        meta = _fast_diag_meta(gdir, names[1], names, timeout, rc=rc, raw=raw,
++                               begin_seen=begin_seen, stderr_text=run.stderr,
++                               extra_err=perr)
++        meta["cleanup"] = cl_out
++        if rc == "91" and not begin_seen:
++            raise EgoLiteGuestError(
++                "fast path pre-execution gate failed (marker could not be written; rc=91); "
++                "no action was executed; NOT replayed; nonce=%s diag=%s"
++                % (nonce, json.dumps(meta, ensure_ascii=False)))
++        raise EgoLiteGuestError(
++            "fast path produced no parsable result (%s); NOT replayed (submitted); "
++            "nonce=%s diag=%s" % (_fast_parse_kind(perr), nonce,
++                                  json.dumps(meta, ensure_ascii=False)))
++    used = payload.get("used") if isinstance(payload.get("used"), dict) else {}
++    value = payload.get("value")
++    if isinstance(value, dict):
++        got = value.get("nonce")
++        if got is not None and got != nonce:
++            raise EgoLiteGuestError("nonce mismatch: want %s got %s (陈旧/串批结果)"
++                                    % (nonce, got))
++        gotb = value.get("build")
++        if ctx["expect_build"] and gotb != ctx["expect_build"]:
++            raise EgoLiteGuestError(
++                "runner build mismatch: want %s got %s (guest 执行的不是本批脚本)"
++                % (ctx["expect_build"], gotb))
++    wall = (time.monotonic() - ctx["t0"]) * 1000.0
++    _progress("op=%s space=%s done hostWall=%.1fs [authoritative] %s transport=cmd-bat"
++              % (req.get("op"), req.get("space"), wall / 1000.0,
++                 _fmt_timing(payload.get("timing"), wall / 1000.0)))
++    if not payload["ok"]:
++        head = _fast_sanitize(payload.get("error"))
++        meta = _fast_diag_meta(gdir, names[1], names, timeout, rc=rc, raw=raw,
++                               begin_seen=begin_seen, stderr_text=run.stderr,
++                               extra_err=payload.get("error"))
++        meta["cleanup"] = cl_out
++        raise EgoLiteGuestError("guest operation failed [%s]; diag=%s"
++                                % (head, json.dumps(meta, ensure_ascii=False)))
++    # 清理判定只用两件事：①guest 在确认两文件消失后写的控制记录；②目录清单里没有本批残留。
++    # 结果正文一律不参与（页面可以打印同样的字符串）。合并顺序：初始值在前，最终 ok 在最后。
++    cleanup = {"nonce": nonce, **cl_out}
++    cleanup["ok"] = bool(cl_out.get("ctl_ok") and not cl_out.get("leftover")
++                         and cl_out.get("ctl_present"))
++    cleanup["accepted_by"] = ("ctl+listing" if cleanup["ok"] else "rejected")
++    return {"ok": True, "value": value, "timing": payload.get("timing"),
++            "used": dict(used, transport="cmd-bat", nonce=nonce,
++                         build=ctx["expect_build"], sent_sha=ctx["sent_sha"],
++                         stages=stages, script_bytes=len(ctx["script"].encode("utf-8")),
++                         attempts=ctx["attempts"], host_wall_ms=round(wall),
++                         cleanup=cleanup)}
++
++
++def fast_cleanup(timeout: float = 25.0) -> dict:
++    """删除 guest 侧本传输自建的目录（收尾用），并按**复核结果**报告终态。
++
++    不再用 deleteDirectoryInGuest 的返回码当结论：删完必须重新探测目录是否还在。
++    三种终态：DELETED（复核确认不存在）/ STILL_PRESENT（复核仍在）/ UNKNOWN（探测失败）。
++    """
++    gdir = _fast_resolve_dir(timeout)
++    script = (
++        'D=%s\n'
++        'if vr directoryExistsInGuest "$VMX" "$D" 2>&1 | grep -q "The directory exists"; then\n'
++        '  vr deleteDirectoryInGuest "$VMX" "$D" recursive >/dev/null 2>&1; echo "DEL_RC=$?"\n'
++        'else echo DIR_ABSENT; fi\n'
++        'vr directoryExistsInGuest "$VMX" "$D" 2>&1\n'
++        % _fast_q(gdir))
++    try:
++        r = _fast_sh(script, timeout)
++    except EgoLiteGuestError as exc:
++        return {"guest_dir": gdir, "result": "UNKNOWN", "verified": False,
++                "probe_error": str(exc)[:200], "may_reappear": True}
++    out = (r.stdout or "").replace("\r", "")
++    if "The directory does not exist" in out:
++        state = "DELETED"
++    elif "The directory exists" in out:
++        state = "STILL_PRESENT"
++    elif "DIR_ABSENT" in out:
++        state = "DELETED"          # 复核确认不存在（本来就没有）
++    else:
++        state = "UNKNOWN"          # 探测没给出可判读的答案
++    ret = {"guest_dir": gdir, "result": state, "verified": state == "DELETED",
++           "dir_absent_after": state == "DELETED",
++           "delete_rc": (re.search(r"DEL_RC=(\d+)", out).group(1)
++                         if re.search(r"DEL_RC=(\d+)", out) else None),
++           "probe_error": None if state != "UNKNOWN" else out.strip()[-200:]}
++    if state == "DELETED":
++        _FAST.update({"guest_dir": None, "dir_ok": False, "bat_sha": None, "loaded": True})
++        _fast_state_save()
++    else:
++        _fast_state_save()
++    return ret
++
++
++def run_request(request: dict, timeout: float = DEFAULT_OP_TIMEOUT,
++                runner_js: str = None, transport: str = None,
++                expect_build: str = None) -> dict:
++    """一次 VMCI 往返。transport="fast"（默认）走 cmd-bat 快路径，
++    "ps" 走原来的 PowerShell 外壳路径（保留作为回退与对照）。
++
++    runner_js: guest 侧执行的 JS（默认 RUNNER_JS）。请求由本函数负责打包，
++    调用方不需要（也不应该）把请求拼进命令行或日志。
++    """
++    transport = transport or os.environ.get("EGO_LITE_TRANSPORT", "fast")
++    if transport == "fast":
++        return run_request_fast(request, timeout, runner_js, expect_build)
+     if not VM.exists():
+         raise EgoLiteGuestError("win-vm-toolkit vm.sh not found: %s" % VM)
+     # Per-call assert of the startup invariant:
+@@ -482,7 +1216,8 @@
+         json.dumps(req, ensure_ascii=False).encode("utf-8")).decode("ascii")
+     # The request rides inside the runner source: environment variables set in
+     # the PowerShell wrapper are NOT inherited by the ego node runtime here.
+-    runner_src = RUNNER_JS.replace("__REQ_B64__", req_b64)
++    runner_src = (runner_js if runner_js is not None else RUNNER_JS).replace(
++        "__REQ_B64__", req_b64)
+     runner_b64 = base64.b64encode(runner_src.encode("utf-8")).decode("ascii")
+ 
+     script = r'''param([string]$Out)
+@@ -662,7 +1397,7 @@
+ 
+ 
+ def evaluate(expr: str, target_id=None, want_url=None, space=None,
+-             timeout=DEFAULT_OP_TIMEOUT) -> dict:
++             timeout=DEFAULT_OP_TIMEOUT, transport=None) -> dict:
+     """Evaluate JS in the guest page and return the parsed value.
+ 
+     The guest returns a JS value; JSON round-trips through the file channel, so
+@@ -671,7 +1406,7 @@
+     """
+     req = {"op": "evaluate", "expr": expr,
+            "target_id": target_id, "want_url": want_url, "space": space or DEFAULT_SPACE}
+-    return run_request(req, timeout)["value"]
++    return run_request(req, timeout, transport=transport)["value"]
+ 
+ 
+ if __name__ == "__main__":
+--- baseline/ego_web.py	2026-12-16 03:37:35
++++ candidate/ego_web.py	2026-12-16 03:37:35
+@@ -43,16 +43,20 @@
+ """
+ from __future__ import annotations
+ 
++import hashlib
+ import json
+ import os
+ import sys
+ import time
+ from pathlib import Path
+ 
+-# Import the (read-only) adapter for its transport layer.
++# Import the adapter for its transport layer. 合入后两者同在 scripts/ 下，
++# 因此优先用同目录的 ego_lite_vm.py（自洽、可整目录搬走）；否则回落到已安装路径。
++_HERE = Path(__file__).resolve().parent
+ ADAPTER_DIR = Path(os.environ.get(
+     "EGO_ADAPTER_DIR",
+-    Path.home() / ".agents/skills/general/browser-cdp-control/scripts"))
++    _HERE if (_HERE / "ego_lite_vm.py").exists()
++    else Path.home() / ".agents/skills/general/browser-cdp-control/scripts"))
+ if str(ADAPTER_DIR) not in sys.path:
+     sys.path.insert(0, str(ADAPTER_DIR))
+ import ego_lite_vm as _adapter  # noqa: E402
+@@ -71,57 +75,92 @@
+ # URL fails loudly instead of silently navigating something else.
+ BENCH_EXTRA_HOSTS = ["example.com", "www.example.com", "www.bing.com", "bing.com"]
+ 
+-BATCH_RUNNER_JS = r"""
+-const REQ = JSON.parse(Buffer.from('__REQ_B64__', 'base64').toString('utf8'));
++BATCH_RUNNER_JS = r"""/* ego_web batch runner（候选 v2）
++ *
++ * REQ 由传输层提供：fast 传输在前缀里写 globalThis.__EGO_REQ；
++ * 旧 PowerShell 传输把整份 base64 内联替换 __REQ_B64__。两者共用这一份源码。
++ *
++ * 与运行版逐条一致的地方：动作语义、单动作失败不影响整批、软预算、目标保护
++ * （want_url 必须唯一命中 / target_* 带可用标签 / 无兜底导航）、goto 只碰本批自建页。
++ * 本版减少的只是重复往返与重复传输：
++ *   - 批内标签表缓存（遇到 newpage/closepage/未命中即失效重列）
++ *   - goto 用一次页面求值拿 href/title/readyState（原版 url()+title() 两次往返）
++ * 新增的执行期保障：
++ *   - BUILD：本 runner 的构建标识（宿主按「去掉占位符后的源码」算出并比对，
++ *     陈旧/外来脚本因此不会被当成本批结果）
++ *   - 批级 deadline：动作到点未返回就标记该动作失败、剩余动作标 skipped、
++ *     打印结果后退出（ego 进程不在宿主放弃后长期驻留）
++ */
++const REQ = globalThis.__EGO_REQ ||
++  JSON.parse(Buffer.from('__REQ_B64__', 'base64').toString('utf8'));
+ const NAME = REQ.space || 'ego-web-bench';
+ const ACTIONS = REQ.actions || [];
+ const BUDGET_MS = REQ.budget_ms || 12000;
+-const PER_EVAL_CAP = REQ.per_eval_cap_ms || 12000;
+-const T0 = Date.now();
+-const elapsed = () => Date.now() - T0;
++const BUILD = '__BUILD_ID__';
++const MONO = (typeof performance !== 'undefined' && performance.now)
++  ? function () { return performance.now(); } : function () { return Date.now(); };
++const T0 = MONO();
++const elapsed = () => MONO() - T0;
++// 动作上限：ego 的页面 JS 硬顶 15s，这里留一点余量，到点由 runner 自己收口。
++const ACTION_CAP_MS = REQ.action_cap_ms || 15000;
++const HARD_DEADLINE = T0 + BUDGET_MS + ACTION_CAP_MS;
+ 
+ const allowed = new Set([].concat(REQ.allowed_hosts || [], REQ.batch_allowed_hosts || []));
+ function checkHost(u) {
+-  if (!u || !u.startsWith('http')) return;   // file: is this batch's own local page
++  if (!u || !u.startsWith('http')) return;   // file: 是本批自己的本地页
+   const h = new URL(u).hostname;
+   if (!allowed.size) return;
+   if (!allowed.has(h)) throw new Error('host not allowed: ' + h);
+ }
+ 
+-// Shared page: created lazily by the first goto, reused by every later action.
+-// Only ever a page THIS batch created; never a user tab.
+ let shared = null;
++let tabsCache = null;
++let deadlineHit = false;
++async function tabs(task, force) {
++  if (!tabsCache || force) tabsCache = await task.tabs();
++  return tabsCache;
++}
++function invalidate() { tabsCache = null; }
+ 
++function withDeadline(p, label) {
++  const left = Math.max(1000, HARD_DEADLINE - MONO());
++  let h = null;
++  const t = new Promise((_, rej) => {
++    h = setTimeout(() => { deadlineHit = true; rej(new Error('batch_deadline: ' + label)); },
++                   left);
++  });
++  // 关键：竞速结束后必须清掉定时器，否则未清理的 timer 会把 ego 的 node 事件循环
++  // 拖住 —— 实测漏掉这一步会让 cmd 在 ego 干完活后再等 24s 才返回。
++  return Promise.race([p, t]).finally(() => { if (h) clearTimeout(h); });
++}
++
+ function tabInfo(t) {
+   return { label: t.label || null, targetId: t.targetId, url: t.url,
+            title: t.title, active: t.active, openedBy: t.openedBy || null };
+ }
+ 
+ async function resolvePage(task, a) {
+-  // Exact-target forms first.
+   if (a.target_id || REQ.target_id) {
+     const id = a.target_id || REQ.target_id;
+-    const tabs = await task.tabs();
+-    const hit = tabs.find((t) => t.targetId === id);
++    let hit = (await tabs(task)).find((t) => t.targetId === id);
++    if (!hit) { invalidate(); hit = (await tabs(task, true)).find((t) => t.targetId === id); }
+     if (!hit) throw new Error('target_not_found: ' + id + '; available=' +
+-                              JSON.stringify(tabs.map(tabInfo)));
++                              JSON.stringify((await tabs(task, true)).map(tabInfo)));
+     return { page: hit.page, label: hit.label || null };
+   }
+   if (a.want_url || REQ.want_url) {
+     const w = a.want_url || REQ.want_url;
+-    const tabs = await task.tabs();
+-    // v2: want_url must resolve UNIQUELY. `find` silently picked the first match,
+-    // which on a space with several same-site tabs reads/writes the WRONG page --
+-    // the same class of accident as a silent substitute. Ambiguity is now an error.
+-    const hits = tabs.filter((t) => (t.url || '').includes(w));
++    const pick = (ts) => ts.filter((t) => (t.url || '').includes(w));
++    let hits = pick(await tabs(task));
++    if (!hits.length) { invalidate(); hits = pick(await tabs(task, true)); }
+     if (!hits.length)
+       throw new Error('target_url_not_found: ' + w + '; available=' +
+-                      JSON.stringify(tabs.map(tabInfo)));
++                      JSON.stringify((await tabs(task, true)).map(tabInfo)));
+     if (hits.length > 1)
+       throw new Error('target_url_ambiguous: ' + w + ' matches ' + hits.length +
+                       ' tabs; use target_id; matched=' +
+                       JSON.stringify(hits.map(tabInfo)) + '; available=' +
+-                      JSON.stringify(tabs.map(tabInfo)));
++                      JSON.stringify((await tabs(task, true)).map(tabInfo)));
+     return { page: hits[0].page, label: hits[0].label || null };
+   }
+   if (shared) return shared;
+@@ -150,84 +189,75 @@
+       for (let j = i; j < ACTIONS.length; j++) remaining_skipped.push(j);
+       break;
+     }
+-    const tA = Date.now();
++    const tA = MONO();
+     const rec = { index: i, op: a.op };
+     try {
+       if (a.op === 'goto') {
+         checkHost(a.url);
+         if (!shared) {
+-          // Reuse a page THIS agent created inside our own space before opening a
+-          // new one: repeated goto batches otherwise accumulate tabs (observed
+-          // p1/p2/p3 churn). openedBy === 'unknown' marks a USER page and is
+-          // never a navigation candidate.
+-          const tabs0 = await task.tabs();
++          const tabs0 = await tabs(task, true);
+           const own = tabs0.find((t) => t.openedBy && t.openedBy !== 'unknown' &&
+                                         /^https?:|^file:/.test(t.url || ''));
+           if (own) {
+             shared = { page: own.page, label: own.label || null, reused: true };
+           } else {
+             const p = await task.newPage();
+-            const tabs = await task.tabs();
+-            const hit = tabs.find((t) => t.page === p);
++            const tabs1 = await task.tabs();
++            const hit = tabs1.find((t) => t.page === p);
+             shared = { page: p, label: hit ? (hit.label || null) : null };
+           }
++          invalidate();
+         }
+-        await shared.page.goto(a.url);
+-        rec.result = { url: await shared.page.url(), title: await shared.page.title(),
++        await withDeadline(shared.page.goto(a.url), 'goto');
++        const snap = await withDeadline(shared.page.evaluate(() => ({
++          href: location.href, title: document.title, ready: document.readyState })), 'snapshot');
++        rec.result = { url: snap.href, title: snap.title, ready: snap.ready,
+                        label: shared.label, reused: !!shared.reused };
+       } else if (a.op === 'eval') {
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: no goto performed yet and no target_id/want_url given');
+-        // ego lite's evaluate has NO timeout option: its second parameter is the
+-        // argument handed to the page (a string expression takes none), and the
+-        // 15s cap is fixed inside ego. Budget is therefore enforced BEFORE the
+-        // action starts; an over-running action fails as its own per-action error.
+-        rec.result = await pg.page.evaluate(a.expr);
++        rec.result = await withDeadline(pg.page.evaluate(a.expr), 'eval');
+       } else if (a.op === 'shot') {
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: no page to screenshot');
+-        rec.result = await pg.page.screenshot({ path: a.path });
++        rec.result = await withDeadline(pg.page.screenshot({ path: a.path }), 'shot');
+       } else if (a.op === 'fill') {
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: no page to fill');
+-        await pg.page.fill(a.selector, a.text);
++        await withDeadline(pg.page.fill(a.selector, a.text), 'fill');
+         rec.result = { filled: a.selector, len: (a.text || '').length };
+       } else if (a.op === 'click') {
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: no page to click');
+-        await pg.page.click(a.selector);
++        await withDeadline(pg.page.click(a.selector), 'click');
+         rec.result = { clicked: a.selector };
+       } else if (a.op === 'waitfor') {
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: no page to wait on');
+-        // a.fn is a JS function SOURCE evaluated in the runner (node), then handed
+-        // to ego, which runs it in the page. waitForFunction returns true only.
+         const fn = eval('(' + a.fn + ')');
+-        const t = Date.now();
+-        await pg.page.waitForFunction(fn, undefined,
+-                                      { timeout: a.timeout_ms || 5000 });
+-        rec.result = { condition: 'met', guest_wait_ms: Date.now() - t };
++        const t = MONO();
++        await withDeadline(pg.page.waitForFunction(fn, undefined,
++                                                   { timeout: a.timeout_ms || 5000 }), 'waitfor');
++        rec.result = { condition: 'met', guest_wait_ms: Math.round(MONO() - t) };
+       } else if (a.op === 'newpage') {
+-        // Extra page for parallel/multi-tab work. Used by the v2 ambiguity test to
+-        // create two same-URL tabs on purpose. Never touches user pages.
+         const p = await task.newPage();
++        invalidate();
+         if (a.url) { checkHost(a.url); await p.goto(a.url); }
+-        const tabs = await task.tabs();
+-        const hit = tabs.find((t) => t.page === p);
++        const tabs2 = await task.tabs();
++        const hit = tabs2.find((t) => t.page === p);
+         rec.result = { label: hit ? (hit.label || null) : null,
+                        url: await p.url(), title: await p.title() };
+       } else if (a.op === 'closepage') {
+-        // Close a resolved page (cleanup of pages this bench created; user pages
+-        // are never selected because want_url/target_id must resolve explicitly).
+         const pg = await resolvePage(task, a);
+         if (!pg) throw new Error('no_page: nothing to close');
+-        await pg.page.close();
++        await withDeadline(pg.page.close(), 'closepage');
++        invalidate();
+         if (shared && pg.page === shared.page) shared = null;
+         rec.result = { closed: pg.label || a.target_id || a.want_url };
+       } else if (a.op === 'tabs') {
+-        rec.result = (await task.tabs()).map(tabInfo);
++        rec.result = (await tabs(task, true)).map(tabInfo);
+       } else if (a.op === 'wait') {
+-        await new Promise((r) => setTimeout(r, a.ms || 0));
++        await withDeadline(new Promise((r) => setTimeout(r, a.ms || 0)), 'wait');
+         rec.result = { waited_ms: a.ms || 0 };
+       } else {
+         throw new Error('unknown op: ' + a.op);
+@@ -236,44 +266,62 @@
+     } catch (e) {
+       rec.ok = false;
+       rec.error = String((e && e.message) || e);
++      if (deadlineHit) {
++        for (let j = i + 1; j < ACTIONS.length; j++) remaining_skipped.push(j);
++        rec.guest_ms = Math.round(MONO() - tA);
++        results.push(rec);
++        break;
++      }
+     }
+-    rec.guest_ms = Date.now() - tA;
++    rec.guest_ms = Math.round(MONO() - tA);
+     results.push(rec);
+   }
+ 
+   let shared_page = null;
+   if (shared) {
+     try {
+-      shared_page = { label: shared.label, url: await shared.page.url(),
+-                      title: await shared.page.title() };
++      const snap = await shared.page.evaluate(() => ({
++        href: location.href, title: document.title }));
++      shared_page = { label: shared.label, url: snap.href, title: snap.title };
+     } catch (e) { shared_page = { label: shared.label, error: String(e) }; }
+   }
+-  const total = Date.now() - T0;
++  const total = Math.round(MONO() - T0);
+   console.log('EGO_RESULT=' + JSON.stringify({
+     ok: true,
+     value: { results, remaining_skipped, shared_page,
+              budget_used_ms: total, budget_ms: BUDGET_MS,
+              n_actions: ACTIONS.length,
+-             n_ok: results.filter((r) => r.ok).length },
+-    timing: { total_ms: total },
++             n_ok: results.filter((r) => r.ok).length,
++             build: BUILD, nonce: REQ.nonce, deadline_hit: deadlineHit },
++    timing: { clock: 'monotonic', total_ms: total },
+     used: { space: NAME, target_id: shared ? (shared.label || 'newPage') : null }
+   }));
++  // 只在中止（deadline）时主动退出：正常结束由 ego CLI 自己收尾。
++  // stdout 在 fast 路径是文件（同步），200ms 足够写完；legacy 管道路径也留了余量。
++  if (deadlineHit) setTimeout(function () { process.exit(0); }, 200).unref();
+ })().catch((e) => {
+   console.log('EGO_RESULT=' + JSON.stringify({
+-    ok: false, error: String((e && e.message) || e),
+-    timing: { total_ms: Date.now() - T0 }, used: { space: NAME }
+-  }));
++    ok: false, error: String((e && e.message) || e), build: BUILD, nonce: REQ.nonce,
++    timing: { clock: 'monotonic', total_ms: Math.round(MONO() - T0) },
++    used: { space: NAME } }));
+ });
+ """
+ 
++# 本 runner 的构建标识：按「去掉 __BUILD_ID__ 占位符后的源码」算，注入回字面量。
++# guest 回传的 build 必须等于它，才能证明执行的是这一份源码（陈旧缓存会被拒）。
++BATCH_BUILD_ID = hashlib.sha256(
++    BATCH_RUNNER_JS.replace("__BUILD_ID__", "").encode("utf-8")).hexdigest()[:16]
++BATCH_RUNNER_SRC = BATCH_RUNNER_JS.replace("__BUILD_ID__", BATCH_BUILD_ID)
+ 
++
+ def _now_ms() -> int:
+     return int(round(time.time() * 1000))
+ 
+ 
+ def run_batch(actions, space=DEFAULT_BATCH_SPACE, budget_ms=DEFAULT_BUDGET_MS,
+               per_eval_cap_ms=DEFAULT_PER_EVAL_CAP_MS, extra_hosts=None,
+-              target_id=None, want_url=None, host_timeout=DEFAULT_HOST_TIMEOUT):
++              target_id=None, want_url=None, host_timeout=DEFAULT_HOST_TIMEOUT,
++              transport=None):
+     """Run a list of actions in ONE VMCI round trip. Returns the batch value dict.
+ 
+     EgoLiteGuestError is raised only when the round trip itself (or the task-space
+@@ -288,6 +336,7 @@
+ 
+     request = {
+         "op": "batch",
++        "action_cap_ms": int(per_eval_cap_ms),
+         "space": space,
+         "actions": actions,
+         "budget_ms": int(budget_ms),
+@@ -299,13 +348,13 @@
+     if want_url:
+         request["want_url"] = want_url
+ 
+-    orig = _adapter.RUNNER_JS
+-    _adapter.RUNNER_JS = BATCH_RUNNER_JS
+     t_wall0 = _now_ms()
+-    try:
+-        resp = _adapter.run_request(request, host_timeout)
+-    finally:
+-        _adapter.RUNNER_JS = orig
++    # 请求内容只交给适配层打包（fast 路径走 guest 文件，旧路径走 base64 内联）；
++    # 这里不拼命令行、也不打印请求，避免敏感参数出现在进程命令行或日志里。
++    resp = _adapter.run_request(request, host_timeout,
++                                runner_js=BATCH_RUNNER_SRC,
++                                transport=transport,
++                                expect_build=BATCH_BUILD_ID)
+     wall_ms = _now_ms() - t_wall0
+ 
+     value = resp.get("value") if isinstance(resp, dict) else None
+@@ -317,6 +366,13 @@
+         "wall_ms": wall_ms,
+         "guest_total_ms": guest_total,
+         "clock_skew_suspect": bool(guest_total > wall_ms),
++        "transport": (resp.get("used") or {}).get("transport"),
++        "build": (resp.get("used") or {}).get("build"),
++        "attempts": (resp.get("used") or {}).get("attempts"),
++        "stages": (resp.get("used") or {}).get("stages"),
++        "script_bytes": (resp.get("used") or {}).get("script_bytes"),
++        # B1/B3：本次调用的回收报告必须能被调用方看到（失败也要看得见）
++        "cleanup": (resp.get("used") or {}).get("cleanup"),
+     }
+     if guest_total > wall_ms:
+         print("[ego-web] WARN guest clock skew: guest_total=%sms > host_wall=%sms "
+@@ -345,6 +401,8 @@
+     bp.add_argument("--host-timeout", type=float, default=DEFAULT_HOST_TIMEOUT)
+     bp.add_argument("--target-id")
+     bp.add_argument("--want-url")
++    bp.add_argument("--transport", choices=["fast", "ps"], default=None,
++                    help="fast（默认）= cmd-bat 快路径；ps = 原 PowerShell 外壳路径")
+     bp.add_argument("--indent", type=int, default=1)
+ 
+     tp = sub.add_parser("targets", help="list tabs in a space (one cheap round trip)")
+@@ -361,7 +419,8 @@
+     print(json.dumps(run_batch(actions, space=a.space, budget_ms=a.budget_ms,
+                                per_eval_cap_ms=a.per_eval_cap_ms,
+                                host_timeout=a.host_timeout,
+-                               target_id=a.target_id, want_url=a.want_url),
++                               target_id=a.target_id, want_url=a.want_url,
++                               transport=a.transport),
+                      ensure_ascii=False, indent=a.indent))
+     return 0
+ 

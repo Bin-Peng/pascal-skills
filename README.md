@@ -38,6 +38,8 @@ pascal-skills/
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
 | [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |
 | [skill-management](skills/skill-management/SKILL.md) | skill 的归属、迁移与验收：项目/bot/公共池分层判据，公共池再分类，单一真身与投影，凭据隔离，迁移后校验清单；含 16 个运维 skill 迁移案例。 | 外部：公共池 `~/.agents/skills/AGENTS.md`、目标项目根 `AGENTS.md` 与 `.agents/skills/index.md`。内部：跨 Agent 发现机制引用 Hermes 的 `cross-agent-skill-library`，不复制。 |
+| [browser-cdp-control](skills/browser-cdp-control/SKILL.md) | 用 CDP 驱动真实网页（连接、标签、求值、点击/填表、截图），五种传输（http / vm / ego-lite-vm / browser-use / browser-use-vm）；含 ego-over-VMCI 批处理执行器与超时预算链。 | 外部：Chrome 系浏览器；可选 Windows guest VM 桥（`VM_SH` 注入）与官方 `browser-use` CLI。内部：`tests/offline_selftest.py` 零网络自检，装回任何运行库前必须跑过。 |
+
 
 > `skill-management` 自身属于公共池 `general/`：安装时放 `~/.agents/skills/general/skill-management/`，再建一级相对软链 `skill-management -> general/skill-management`。`incident-dispatch` / `model-routing` 是历史顶层实体，保持现状。
 
