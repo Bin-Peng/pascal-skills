@@ -1,7 +1,7 @@
 ---
 name: browser-cdp-control
 description: "Use when driving web pages via CDP (Kibana, Grafana, admin consoles): connect + page actions only. 只管连接与页面动作；页面专属查询语言/选择器属于各自场景技能，内网桥接属于环境技能。"
-version: 0.3.0
+version: 0.4.0
 platforms: [macos, linux]
 author: Local
 license: MIT

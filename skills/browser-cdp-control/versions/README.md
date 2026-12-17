@@ -26,7 +26,7 @@
 - **未测**：并发；metadata 子命令（本轮）；跨会话长期稳定性。首次与干净冷启各 n=1，不是稳态结论。**全部数字是一次性实测证据。**
 - **合入状态**：**未合入运行版**，运行副本仍是 `ego_lite_vm.py fc1dc030…` / `ego_web.py 86b72b9a…`；合并候选属另一条场景链路，与这两个脚本无重叠。
 - **目录内容**：`REPORT.md`（台账）、`ACCEPTANCE-RULES.md`（可复用验收规则）、`EVIDENCE-INDEX.md`（相对指针，无客户/主机/路径）。
-- **收录时点 sha256**：`REPORT.md e4b279a38c028021bb6c4b01d5458b2f82301e4086c3dad2493141b710b15398`（7375 B）、`ACCEPTANCE-RULES.md 679a74d623aafcc9a7210288553b6959a2c9f2e50acdbb595176ba971694fad9`（5370 B）、`EVIDENCE-INDEX.md edd33361a9150005f370eb700ecf19f259f3d811c5134e88b0d7d7a97bad4674`（2164 B）；同批 `SKILL.md e991511684cdcd9a84836e9dc3322dd93ef50987841e5606d905b72e9ef51997`（0.4.0，26781 B）。
+- **收录时点 sha256**：`REPORT.md 8a96169c40608b962b3684feda2b194bea2334d94c7fa13550f08c86f198ec00`（7445 B）、`ACCEPTANCE-RULES.md 679a74d623aafcc9a7210288553b6959a2c9f2e50acdbb595176ba971694fad9`（5370 B）、`EVIDENCE-INDEX.md edd33361a9150005f370eb700ecf19f259f3d811c5134e88b0d7d7a97bad4674`（2164 B）；同批 `SKILL.md 691a1c90b3ec3e14f09ae12b11ee11fa15b4863863b20a4e8c204b44943f97b7`（0.4.0，26877 B）。
 
 ## v5-1s-benchmark（2026-12-17 收录）
 
