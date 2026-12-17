@@ -1,0 +1,108 @@
+version: "1"
+registry:
+  purpose: "Portable, declarative capability inventory; not an activation or synchronization plan."
+  observation_states:
+    - registered
+    - discovered
+    - connected
+    - called
+  evidence_rule: "An observation proves only its stated state for its exact name, client, and profile. Missing evidence is unknown."
+  public_data_only: true
+  no_runtime_access: true
+components:
+  - id: exa
+    kind: provider
+    description: "Web retrieval provider; availability depends on host authorization and adapter."
+    aliases: [chatgpt-exa]
+    status: active
+    backend: exa
+    transport: http
+    scope: shared
+    default_exposure: opt_in
+    depends_on: []
+    risk: external_content_and_network
+    adapter_status: declared_only
+  - id: magpie-settings
+    kind: provider
+    description: "Settings service; declarations do not imply permission to change settings."
+    aliases: []
+    status: active
+    backend: magpie
+    transport: local_service
+    scope: shared
+    default_exposure: opt_in
+    depends_on: []
+    risk: configuration_disclosure_or_change
+    adapter_status: declared_only
+  - id: magpie-memory
+    kind: provider
+    description: "Memory service; declarations do not imply permission to read or write memory."
+    aliases: []
+    status: active
+    backend: magpie
+    transport: local_service
+    scope: shared
+    default_exposure: opt_in
+    depends_on: []
+    risk: personal_or_project_context
+    adapter_status: declared_only
+  - id: browse
+    kind: capability
+    description: "Browser adapter example; requires an explicitly authorized browser dependency."
+    aliases: []
+    status: active
+    backend: host_adapter
+    transport: browser
+    scope: shared
+    default_exposure: opt_in
+    depends_on: [exa]
+    risk: external_side_effects_and_sensitive_context
+    adapter_status: declared_only
+  - id: dbx
+    kind: capability
+    description: "Database adapter example; read-only by default and authorization-gated."
+    aliases: []
+    status: active
+    backend: dbx
+    transport: stdio
+    scope: shared
+    default_exposure: opt_in
+    depends_on: []
+    risk: data_disclosure_and_database_access
+    adapter_status: declared_only
+  - id: dbx_http
+    kind: capability
+    description: "Database HTTP adapter example; not assumed equivalent to local stdio."
+    aliases: []
+    status: active
+    backend: dbx
+    transport: http
+    scope: shared
+    default_exposure: opt_in
+    depends_on: []
+    risk: data_disclosure_and_network_access
+    adapter_status: declared_only
+  - id: dbx-vm
+    kind: capability
+    description: "Database VM adapter example; project-scoped and not equivalent to local stdio."
+    aliases: []
+    status: active
+    backend: dbx
+    transport: vm
+    scope: project
+    default_exposure: opt_in
+    depends_on: []
+    risk: vm_boundary_and_data_access
+    adapter_status: declared_only
+  - id: startlux
+    kind: capability
+    description: "Retired capability; retained as an explicit deny-list entry."
+    aliases: []
+    status: disabled
+    backend: none
+    transport: none
+    scope: none
+    default_exposure: never
+    depends_on: []
+    risk: disabled
+    adapter_status: prohibited
