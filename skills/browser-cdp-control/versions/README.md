@@ -24,7 +24,8 @@
 - **性能（不粉饰）**：**≤4000ms 全类未达标**（25 条 pass 中仅 3 条）；≤5000ms 按类为 count-filters **4/5**、`--index` **3/5**、`--data-view` **3/5**、data-views 列表 **2/5**、batch-search **1/5**（复用 0/3）。固定通道开销中位 **4200ms**（2700–7300），已顶穿 4s。
 - **数字口径**：上表由逐条原始墙钟按 `rc==0 && wall_ms<=阈值` 独立复算，与严格统计器一致。任务目录里那份报告的「全相态汇总」把三行各多写了 1 条 ≤5000，**以本目录为准**。
 - **未测**：并发；metadata 子命令（本轮）；跨会话长期稳定性。首次与干净冷启各 n=1，不是稳态结论。**全部数字是一次性实测证据。**
-- **合入状态**：**未合入运行版**，运行副本仍是 `ego_lite_vm.py fc1dc030…` / `ego_web.py 86b72b9a…`；合并候选属另一条场景链路，与这两个脚本无重叠。
+- **合入状态**：**未合入运行版**，运行副本是 `ego_lite_vm.py 8e456b9c…` / `ego_web.py 86b72b9a…`；合并候选属另一条场景链路，与这两个脚本无重叠。
+  （`ego_lite_vm.py` 于 2026-12-18 从 `fc1dc030…` 升到 `8e456b9c…`，那是**环境变量兼容补丁**，不是这份 Kibana 候选；`ego_web.py` 未变。）
 - **目录内容**：`REPORT.md`（台账）、`ACCEPTANCE-RULES.md`（可复用验收规则）、`EVIDENCE-INDEX.md`（相对指针，无客户/主机/路径）。
 - **收录时点 sha256**：`REPORT.md 8a96169c40608b962b3684feda2b194bea2334d94c7fa13550f08c86f198ec00`（7445 B）、`ACCEPTANCE-RULES.md 679a74d623aafcc9a7210288553b6959a2c9f2e50acdbb595176ba971694fad9`（5370 B）、`EVIDENCE-INDEX.md edd33361a9150005f370eb700ecf19f259f3d811c5134e88b0d7d7a97bad4674`（2164 B）；同批 `SKILL.md 691a1c90b3ec3e14f09ae12b11ee11fa15b4863863b20a4e8c204b44943f97b7`（0.4.0，26877 B）。
 
@@ -61,7 +62,7 @@
   - 4s 线：暖路径 4/5，冷路径 0/2
   - `regression-v41.json` 30 轮实测：4s 达标 4/30、5s 达标 17/30（含清理开销）
 - **未验项**：冷路径样本不足；`fast_cleanup` 的 STILL_PRESENT 仅脚本化桥验证；分帧伪造性只做纯函数级断言；未做真并发双批对撞。
-- **合入状态**：**未合入运行版**，`~/.agents/skills/general/browser-cdp-control/scripts/` 仍是 `fc1dc030`/`86b72b9a`。
+- **合入状态**：**未合入运行版**，`~/.agents/skills/general/browser-cdp-control/scripts/` 现在是 `8e456b9c`/`86b72b9a`（`ego_lite_vm.py` 系环境变量兼容补丁，非本版）。
 
 ## v3-baseline-withdrawn（2026-12-17 收录）
 
@@ -78,7 +79,7 @@
 
 | 版本 | ego_lite_vm | 状态 |
 |---|---|---|
-| 运行版（在用） | `fc1dc030` | 当前 `~/.agents/skills/general/browser-cdp-control/` 实跑版本 |
+| 运行版（在用） | `8e456b9c`（2026-12-18 起；此前 `fc1dc030`） | 当前 `~/.agents/skills/general/browser-cdp-control/` 实跑版本 |
 | v3 基线 | `b793b386` | 有 B1-B3 阻断，已撤回，仅作负例对照 |
 | v4 web41 | `8febfde0` | 正确性已过、5s 部分达标、4s 不达标；未合入 |
 | v5 1s 基准 | —（非代码） | 1s 目标可行性实测证据包；瓶颈结论=结果能否塞进文件名 |
