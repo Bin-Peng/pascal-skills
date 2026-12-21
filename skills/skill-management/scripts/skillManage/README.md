@@ -7,6 +7,18 @@
 - 菜单：`视图 → 刷新页面 ⌘R`、`视图 → 重新扫描 ⇧⌘R`、`视图 → 显示日志 ⌘L`
 - 日志：`~/Library/Logs/skillManage/skill-manage.log`（每次启动重建）
 
+## 两种打开方式
+
+原生窗口不需要也行，源码同时给了两条路，任选一条：
+
+| 方式 | 命令 | 结果 |
+| --- | --- | --- |
+| 原生 App（WKWebView 窗口） | `./build.sh && open -a skillManage` | 独立窗口，⌘R 刷新，退出时自动收掉 python |
+| 浏览器（无原生壳） | `./open-in-browser.sh` | 用默认浏览器打开，Ctrl-C 结束并停掉它拉起的 python |
+
+`open-in-browser.sh` 也做同样的三件事：找 python3、8765–8799 选空闲端口、日志写同一个文件；
+`./open-in-browser.sh --stop` 按记录的 PID 停掉上一次拉起的 python（只动那个 PID）。
+
 ## 构建
 
 前置：macOS 13+，Xcode command line tools（`swiftc`）。
@@ -83,4 +95,5 @@ App 自己不监听任何端口，只访问 `127.0.0.1`；`Info.plist` 里没有
 | `main.swift` | 全部逻辑：找 python / 找脚本 / 选端口 / 起进程 / 轮询 / WKWebView / 菜单 / 退出清理 |
 | `Info.plist` | bundle 模板，构建时原样拷进 `.app` |
 | `build.sh` | 一条命令构建 + ad-hoc 签名 + 安装 |
-| `.gitignore` | 忽略 `build/`，`.app` 不入库 |
+| `open-in-browser.sh` | 浏览器模式：起 python 后用默认浏览器打开，Ctrl-C 收尾 |
+| `README.md` | 本文档 |
