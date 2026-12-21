@@ -216,6 +216,22 @@ python3 scripts/skill-browser.py --export /tmp/skills.html
 
 `--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容）。要对外分享先确认这三层都能公开，或只截单项页面。
 
+### 图形入口（skillManage.app，可选）
+
+`scripts/skillManage/` 是 `skill-browser.py` 的 macOS 原生壳（Swift + WKWebView，无第三方依赖）：双击启动，自动挑一个空闲端口拉起脚本，把页面装进窗口；只读语义与命令行版完全一致。源码随本 skill 归档，`.app` 只是**可选构建产物**——不入库、不随包分发，要用就自己编一次：
+
+```bash
+# 从本 skill 目录执行
+bash scripts/skillManage/build.sh            # swiftc 编译 + 组装 bundle + ad-hoc 签名（默认装到 /Applications，不可写则退 ~/Applications）
+cp -R build/skillManage.app /Applications/   # 只要产物、不让它自动安装时用这条
+open -a skillManage
+```
+
+边界：**仅本机自用**，ad-hoc 签名、未 Apple 公证——换机器首次打开可能要在「系统设置 → 隐私与安全性」里放行一次；它按本机目录结构（`~/.agents/skills/<category>/<name>/scripts/`）定位脚本，不是通用安装包。App 只访问 `127.0.0.1`，额外能力仅有刷新视图与打开日志。
+
+### 归档与运行库双向同步验收
+
+本 skill 的归档版（`pascal-skills/skills/skill-management/`）是脱敏副本，运行库版带本机参数，两侧**不会**逐字节相同。做「归档 → 运行库」回流、「运行库 → 归档」合入，或判断「两侧是否等价」时，按 `references/archive-sync-verification.md` 执行：它把「看起来一样」变成可机器验证的等价证明（`git apply` 等价、判据句锚点、AST 结构指纹、文档示例实跑、零站点 token 扫描、mtime 取证），并给出回流方向的最小同步白名单与「既有失败」定级规则。本节 §5 的十项检查在同步时逐项复跑。
 
 ## 6. 真实案例：16 个运维 skill 从公共池下沉到项目（2026-12-07）
 
