@@ -43,7 +43,7 @@ metadata:
 
 | 换项目仍有用 | 换 bot 仍有用 | 归属 | 落点 |
 | --- | --- | --- | --- |
-| 是 | 是 | 公共池 | `~/.agents/skills/<category>/<name>/` + 一级相对软链 |
+| 是 | 是 | 公共池 | `~/.agents/skills/<category>/<name>/`（2026-12-20 起顶层不再建一级软链） |
 | 是 | 否 | bot 专属 | `~/.orca/bots/<bot>/skills/<name>/` |
 | 否 | 是 / 否 | 项目专属 | `<project>/.agents/skills/<name>/` |
 | 否 | 否 | 不做成 skill | 写进当次任务文档，不建目录 |
@@ -78,7 +78,7 @@ metadata:
 | 位置 | 形态 | 说明 |
 | --- | --- | --- |
 | 公共池分类目录 | 实体 | 真身；新 skill 必须放这里 |
-| 公共池一级目录 | 相对软链 | `ln -sfn general/<name> <name>`；不能是绝对路径 |
+| 公共池顶层 | 不建入口（2026-12-20 起） | 分类目录即唯一入口；旧机器残留的顶层兼容软链只报 `legacy top-level alias`，`ego-browser` 是已知例外 |
 | `~/.codex/skills/<name>` | 软链 | 指向真身 |
 | `~/.claude/skills/<name>` | 软链 | 指向真身 |
 | 项目 `.agents/skills/` | 实体 | 项目专属 skill 的真身；不要再放公共池 |
@@ -87,12 +87,16 @@ metadata:
 硬规则：
 
 - 移动一律 `mv`，不用 `cp`。`cp` 只允许一个场景：从 `pascal-skills` 归档复制到运行库。
-- 顶层实体目录只应是历史遗留或安装器直接写入；新增自建 skill 必须走「分类目录 + 一级软链」，不要复制这个形态。
+- 顶层实体目录只应是历史遗留或安装器直接写入；新增自建 skill 只放分类目录，**不再建一级软链**，也不要复制这个形态。
 - 出现同名两份实体，Hermes 会拒绝解析裸名（`Ambiguous skill name`），该技能对所有 agent 失效。
 - Orca 的 `skills installed` 会把同一个名字从多个来源各列一行，这本身不是冲突；判断冲突看**实体目录**是否两份。
 - 跨根投影用绝对路径可以跑，但项目目录一移动就断；迁移后必须用 `realpath` 两侧对比，不能只看单侧。
 
 cc-switch、Hermes 分层和 Orca 来源标注的机制不在本 skill 展开，见 Hermes 的 `cross-agent-skill-library`。
+
+### 2.1 各类客户端的入口形态（2026-12-20 起）
+
+公共池顶层只放 `external/`、`general/`、`scenario/`、`learned/` 和 `AGENTS.md`。递归扫描的 Harness（Codex、Pi、OpenCode、Hermes）直接读分类目录；只扫一层的 DSH 用 profile 里的 `customSkillDirs` 注册三个分类目录；只读自身目录的 Claude Code 在 `~/.claude/skills/` 建软链，直接指向分类真身（如 `../../.agents/skills/external/mole`），不要指向公共池顶层路径。`~/.agents/skills/ego-browser` 是 ego lite 自动重建的已知例外。
 
 ## 3. 迁移步骤
 
@@ -100,7 +104,7 @@ cc-switch、Hermes 分层和 Orca 来源标注的机制不在本 skill 展开，
 
 公共池 `AGENTS.md` §5.1 列出的依赖；迁移前逐项确认，缺一项都不算完成：
 
-1. 公共池一级软链。
+1. 公共池分类目录里的真身与入口（顶层已无一级软链，2026-12-20 起）。
 2. `~/.codex/skills`、`~/.claude/skills` 投影。
 3. 状态目录里的兼容软链。
 4. Hermes `config.yaml` / profile 里的 MCP 脚本路径。
@@ -154,6 +158,7 @@ diff <(realpath ~/.codex/skills/<skill>) <(realpath <project>/.agents/skills/<sk
 - 运行态、缓存、取证输出、日志不入库；用 `.gitignore` 排除，不要删除。
 - 移动带凭据的 skill 后，跑该 skill 的凭据自检（例如 `check-creds.sh` 期望 `PASS`）。
 - 提交前 `git check-ignore -v <file>` 确认凭据文件被忽略；发现已入库的凭据，停下问 owner，不要自行改写历史。
+- 只读工具也会「带出」内容：`skill-browser.py --export` 的快照含各层 front matter 与正文预览，对外分享前先确认没有凭据、本机配置、客户信息与历史证据。
 
 ## 5. 校验清单
 
@@ -162,117 +167,68 @@ diff <(realpath ~/.codex/skills/<skill>) <(realpath <project>/.agents/skills/<sk
 | # | 检查 | 通过标准 |
 | --- | --- | --- |
 | 1 | 计数 | 迁移前后 `SKILL.md` 数与文件数只按预期变化；没有凭空多出/少掉 |
-| 2 | 一级别名 | 分类目录下每个直接 skill 都有一级软链；别名是相对路径 |
+| 2 | 分类入口 | 分类目录里每个 skill 都有可读 `SKILL.md`，front matter 的 `name` 与目录名一致；顶层不再建兼容软链（`ego-browser` 为已知例外） |
 | 3 | 悬空软链 | 公共池、Codex/Claude 根、状态目录均无悬空链接 |
 | 4 | 同名双实体 | 公共池 / 项目 / bot / agent 根里同一 skill 名只有一份实体目录 |
 | 5 | 投影收敛 | `realpath` 两侧一致；不是「能打开」就算 |
 | 6 | 索引链接 | 项目 `index.md` 的相对链接全部可达 |
 | 7 | 凭据 | 凭据/运行态文件都被 `git check-ignore` 命中 |
-| 8 | 真实加载 | `hermes skills list` 能看到且 enabled；`external_dirs` 来源统一显示 `external`，不要拿它判断子分类；实际跑一次自带脚本或真实调用 |
+| 8 | 真实加载 | `hermes skills list` 能看到且 enabled；`external_dirs` 来源统一显示 `external`，不要拿它判断子分类；DSH profile 的 `customSkillDirs` 覆盖三个分类目录；实际跑一次自带脚本或真实调用 |
 | 9 | 旧路径 | 正文、配置、插件里没有指向旧位置的 `agents/skills/<skill>` |
 | 10 | 提交范围 | `git status --porcelain` 只有预期文件；没有把别的项目/工作区带进来 |
 
-### 一键核对脚本
+### 一键核对脚本（随包发布）
 
-把下面整段存成临时文件执行，先按现场改顶部变量。它是检查器，不是修复器；除第 8 项外，输出为空才通过。
+检查器是 `scripts/skill-audit.sh`（只读，Python 内联，不落临时文件），不再把整段脚本贴进正文：
 
 ```bash
-#!/usr/bin/env bash
-set -u
-POOL="${POOL:-$HOME/.agents/skills}"
-PROJ="${PROJ:-$PWD/.agents/skills}"
-BOT="${BOT:-}"                 # 例：$HOME/.orca/bots/<bot>/skills；没有就留空
-ROOTS="${ROOTS:-$HOME/.codex/skills $HOME/.claude/skills}"
-INDEX="${INDEX:-$PROJ/index.md}"
-
-say() { printf '\n== %s ==\n' "$1"; }
-
-say '1. 计数'
-for d in "$POOL" "$PROJ" "$BOT"; do
-  [ -n "$d" ] && [ -d "$d" ] || continue
-  printf '%s\n  SKILL.md=%s files=%s\n' "$d" \
-    "$(find "$d" -name SKILL.md -type f | wc -l | tr -d ' ')" \
-    "$(find "$d" -type f ! -name AGENTS.md | wc -l | tr -d ' ')"
-done
-
-say '2. 一级别名'
-if [ -d "$POOL" ]; then
-  find "$POOL" -maxdepth 1 -type l | while IFS= read -r l; do
-    t=$(readlink "$l")
-    case "$t" in /*) printf 'ABSOLUTE %s -> %s\n' "$l" "$t";; esac
-  done
-  find "$POOL" -mindepth 2 -maxdepth 2 -type d | while IFS= read -r d; do
-    [ -f "$d/SKILL.md" ] || continue
-    n=$(basename "$d")
-    [ -e "$POOL/$n" ] || printf 'MISSING-ALIAS %s\n' "$n"
-  done
-  find "$POOL" -mindepth 1 -maxdepth 1 -type d | while IFS= read -r d; do
-    [ -f "$d/SKILL.md" ] && printf 'TOP-LEVEL-REAL %s\n' "$d"
-  done
-fi
-
-say '3. 悬空软链'
-for d in "$POOL" $ROOTS; do
-  [ -d "$d" ] && find "$d" -maxdepth 2 -type l ! -exec test -e {} \; -print
-done
-
-say '4. 同名双实体'
-find "$POOL" "$PROJ" "$BOT" $ROOTS -name SKILL.md -type f 2>/dev/null \
-  | sed 's#/SKILL.md$##' | sort -u | awk -F/ '{print $NF}' | sort | uniq -d
-
-say '5. 项目 → Codex/Claude 投影'
-for root in $ROOTS; do
-  [ -d "$root" ] || continue
-  find "$PROJ" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while IFS= read -r d; do
-    [ -f "$d/SKILL.md" ] || continue
-    n=$(basename "$d"); p="$root/$n"
-    [ -e "$p" ] || continue
-    if [ ! -L "$p" ]; then
-      printf 'NOT-SYMLINK %s\n' "$p"
-    elif [ "$(realpath "$p")" != "$(realpath "$d")" ]; then
-      printf 'MISMATCH %s -> %s (want %s)\n' "$p" "$(realpath "$p")" "$(realpath "$d")"
-    fi
-  done
-done
-
-say '6. 索引链接'
-if [ -f "$INDEX" ]; then
-  grep -oE '\]\([^)]+' "$INDEX" | sed 's/^](//' | while IFS= read -r p; do
-    case "$p" in http*|mailto:*|\#*|/*) continue;; esac
-    p=${p%%#*}
-    [ -e "$(dirname "$INDEX")/$p" ] || printf 'BROKEN-LINK %s\n' "$p"
-  done
-fi
-
-say '7. 凭据/运行态是否被忽略'
-REPO=$(git -C "$PROJ" rev-parse --show-toplevel 2>/dev/null || true)
-if [ -n "$REPO" ]; then
-  find "$PROJ" -maxdepth 4 -type f \
-    \( -name '.vmrc' -o -name '.env' -o -name '*.local.yaml' -o -name '*.local.yml' \
-       -o -name 'credentials*' -o -name '*.pem' -o -name '*.key' \) \
-    ! -name '*.example' 2>/dev/null | while IFS= read -r f; do
-      git -C "$REPO" check-ignore -q "$f" || printf 'NOT-IGNORED %s\n' "$f"
-    done
-fi
-
-say '8. 提交范围'
-[ -n "$REPO" ] && git -C "$REPO" status --porcelain
+# 从本 skill 目录执行
+bash scripts/skill-audit.sh                                             # 读可选的 ~/.agents/skill-audit.json
+bash scripts/skill-audit.sh --project "$PROJECT" --source "$SOURCE_ROOT/skills"
 ```
 
-第 8 项不是「空输出」：它列出你准备提交的范围，逐行确认都是本次迁移该动的文件。`TOP-LEVEL-REAL` 要逐个确认来源：历史遗留或安装器直接落盘的可以保留，但新增自建 skill 不要这样放，也不要为清零而乱建别名；`MISSING-ALIAS` 如果是分组技能（同一产品一组）按项目约定处理。
+`~/.agents/skill-audit.json` 只放本机，不随包分发：`projects` 是项目根路径数组，`sources` 是源码包父目录数组；显式传参替代本机清单。
+
+它核对五件事（2026-12-20 池模型起）：
+
+1. 分类目录（`external/`、`general/`、`scenario/`）里每个 skill 目录都有可读 `SKILL.md`，且 front matter 的 `name` 与目录名一致。
+2. 池内同名 skill 只有一个真身。
+3. 客户端投影（`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`）落在分类目录，不是池根或已退役的顶层路径。
+4. DSH profile 的 `customSkillDirs` 覆盖三个分类目录（`acp` / `dsh-tui` / `headless` 必查；`desktop` / `web` 的缺口按 owner 决定只提示）。
+5. 项目 / bot 侧不把源码包链成全局可见。
+
+输出是 TSV。`CHECK` 是需要处理的问题，退出码 1；`INFO` 只说明情况、不影响退出码——别的机器还是旧布局（顶层留着兼容软链）只报 `legacy top-level alias`，本机顶层 `ego-browser` 软链（ego lite 每次启动/升级重建）报 `known exception`，都不算违例。`review same name` 与 `source vs runtime SKILL.md` 是人工复核项，不是失败。
+
+第 2 项（一级别名）随之退役：分类目录即唯一入口，`TOP-LEVEL-REAL` 只剩历史遗留或安装器直接落盘的实例。
+
+### 三层浏览（只读）
+
+按「公共池分类 / Bot 私有 / 项目」三层看本机 Skill，并显示每个 Skill 被哪些客户端软链引用、软链是否落在分类目录、是否悬空：
+
+```bash
+# 从本 skill 目录执行；运行库里的位置是 ~/.agents/skills/general/skill-management/scripts/
+python3 scripts/skill-browser.py                        # 127.0.0.1:8765
+python3 scripts/skill-browser.py --port 8799
+python3 scripts/skill-browser.py --export /tmp/skills.html
+```
+
+覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。只读约束：仅监听 `127.0.0.1`，只接受 GET/HEAD，`/api/skill` 只读白名单根内的 `SKILL.md`，不做任何写入；安装/迁移仍按本文 §3、§5 执行。「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。
+
+`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容）。要对外分享先确认这三层都能公开，或只截单项页面。
+
 
 ## 6. 真实案例：16 个运维 skill 从公共池下沉到项目（2026-12-07）
 
 - **背景**：某运维分身专用的事故排查、批量、日志、DB、VM 能力共 16 个，原先放在公共池 `~/.agents/skills/`，会被所有扫公共池的 harness 读到，触发词与项目自带流程重叠。
 - **归属判定**：换项目不再有用 → 项目级；落 `<workspace>/.agents/skills/`，不留在公共池。
 - **第一次做错**：只把公共池的软链改指项目，真身仍留在公共池。公共池还是真身，项目只是入口；项目一移动就断，公共池也仍被扫到。当天改为 `mv` 实体迁移。
-- **迁移收尾**：公共池真身与一级别名删除；Codex/Claude 的 16 个投影改指项目真身；Hermes 的 VM DBX MCP 脚本路径同步改指；项目 `.agents/skills/index.md` 登记清单与迁移说明。此后如为兼容再建跨根别名，必须登记例外；绝对路径别名会被 §5 脚本标为 `ABSOLUTE`。
+- **迁移收尾**：公共池真身与一级别名删除；Codex/Claude 的 16 个投影改指项目真身；Hermes 的 VM DBX MCP 脚本路径同步改指；项目 `.agents/skills/index.md` 登记清单与迁移说明。此后如为兼容再建跨根别名，必须登记例外；旧版脚本会把它标为 `ABSOLUTE`（该检查已随一级别名退役，见 §5）。
 - **校验数字**：迁移当时公共池 `SKILL.md` 27→11、文件 1510→349、一级软链 23→7；16 个 skill 在 Codex/Claude 的投影 `realpath` 收敛；无悬空软链；索引链接可达；带凭据的 VM 工具 skill 自检 PASS。
 - **运行态隔离**：事故排查 skill 的 `outputs/`、VM 工具 skill 的 `.vmrc` 等按项目 `.gitignore` 留在磁盘不入库。
 - **现行规则来源**：公共池 `AGENTS.md` §5（迁移五类依赖与强制校验）、§6.2（企微投影）、§6.5（本例 16 个）；项目 `.agents/skills/index.md`（清单与迁移登记）。
 - **教训**：迁移完成后再扫一遍一级别名是否绝对路径。跨根绝对软链能跑，但目标工作区一移动就断，也不符合公共池「一级别名必须相对路径」的约定。
 
-本 skill 就是这次迁移的复盘产物；下一次迁移时按 §5 跑一遍，把新发现的坑回写到 §5/§7。
+本 skill 就是这次迁移的复盘产物；下一次迁移时按 §5 跑一遍，把新发现的坑回写到 §5/§7。（案例是 2026-12-07 的记录：当时公共池还有一级相对软链，2026-12-20 池模型改为分类目录即唯一入口。）
 
 ## 7. 常见错误
 

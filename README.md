@@ -2,13 +2,14 @@
 
 本人自建 skill 的**唯一权威副本**：内容只在这里改，版本只在这里审计；同时**与实际运行隔离**——不软链、不被 agent 直接加载，跑在 `~/.agents/skills/` 里的是从这里复制出去的运行副本。
 
-wikipara 的权威源也在这里。parawiki 仓库暂时保留（它的 `bootstrap/init_vault.py --install-skill` 仍从自己仓库里取 skill 分发），其中那份 `skills/wikipara/SKILL.md` 是**分发副本**，只能从本仓库同步过去。是否注销 parawiki 推迟到 wikipara 相关工作阶段性落地后再定。
+wikipara 的权威源也在这里。parawiki 仓里的 `skills/wikipara` 归档副本已删（2026-12-21，commit df68a2d），其 `bootstrap/init_vault.py --install-skill` 已停用并在写入前退出；要建 wikipara 2.x 库直接用本仓 `skills/wikipara/scripts/create_vault.py`。
 
 ## 隔离原则（别破坏它）
 
 - **不做软链接，不指回本机路径。** 本仓库不被任何 agent 直接加载，改它不影响任何正在用的 skill。
 - 实际在用的副本在 `~/.agents/skills/<name>/`，两边是**复制关系**，不是同一份文件。
-- 本仓库收录的 skill 都以此处为**权威源**，别处出现第二份就是错的——唯一例外是 parawiki 里的 wikipara 分发副本（见下）。仓库本身不挂 CI 与构建产物；例外是 `skills/wikipara`：它是**带 `scripts/` 的 skill 包**（维护引擎随包发布、以 `skills-lock.json` hash 锁定），仍以本仓库为权威源、仍不做软链——运行副本在 `~/.agents/skills/` 与被维护库的 `.agents/skills/`，都是复制关系。其余 skill 依旧只有 skill 文本。
+- 本仓库收录的 skill 都以此处为**权威源**，别处出现第二份就是错的。取例外：`skills/wikipara` 是**带 `scripts/` 的 skill 包**（维护引擎随包发布、以 `skills-lock.json` hash 锁定），仍以本仓库为权威源、仍不做软链——运行副本在 `~/.agents/skills/` 与被维护库的 `.agents/skills/` 都是复制关系；`skills/skill-management/scripts/` 是随包发布的只读审计/浏览脚本。其余 skill 依旧只有 skill 文本。
+- `drafts/` 是本机草稿（已 `.gitignore`），不入库；`versions/` 保存历史证据快照，不当运行入口。能力声明与工具观测见 [registry](registry/README.md)—它不安装 skill。
 - 公开仓库 ⇒ 一切内容必须脱敏泛化；私有细节只留在本机运行副本里。所以两边**允许不完全一致**，这不是缺陷。
 
 ## 仓库结构
@@ -37,11 +38,11 @@ pascal-skills/
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多源取证的并行分工：一次任务要同时看两个以上信息面、或同一面有多个独立条目、或要串行查十几次才凑齐时，默认用 Orca 并行派工；worker 只交事实与指针，由一人汇总。涵盖**排障、性能归因、耗时排名、对账与审计**。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`；项目内的查询方法仍由项目自己的 `incident-*` 规定（没有项目的就用通用判据）。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
 | [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |
-| [skill-management](skills/skill-management/SKILL.md) | skill 的归属、迁移与验收：项目/bot/公共池分层判据，公共池再分类，单一真身与投影，凭据隔离，迁移后校验清单；含 16 个运维 skill 迁移案例。 | 外部：公共池 `~/.agents/skills/AGENTS.md`、目标项目根 `AGENTS.md` 与 `.agents/skills/index.md`。内部：跨 Agent 发现机制引用 Hermes 的 `cross-agent-skill-library`，不复制。 |
+| [skill-management](skills/skill-management/SKILL.md) | skill 的归属、迁移与验收：项目/bot/公共池分层判据，公共池再分类，单一真身与投影，凭据隔离，迁移后校验清单；随包只读工具 `scripts/skill-audit.sh`（审计）与 `scripts/skill-browser.py`（三层浏览）；含 16 个运维 skill 迁移案例。 | 外部：公共池 `~/.agents/skills/AGENTS.md`、目标项目根 `AGENTS.md` 与 `.agents/skills/index.md`。内部：跨 Agent 发现机制引用 Hermes 的 `cross-agent-skill-library`，不复制。 |
 | [browser-cdp-control](skills/browser-cdp-control/SKILL.md) | 用 CDP 驱动真实网页（连接、标签、求值、点击/填表、截图），五种传输（http / vm / ego-lite-vm / browser-use / browser-use-vm）；含 ego-over-VMCI 批处理执行器与超时预算链。 | 外部：Chrome 系浏览器；可选 Windows guest VM 桥（`VM_SH` 注入）与官方 `browser-use` CLI。内部：`tests/offline_selftest.py` 零网络自检，装回任何运行库前必须跑过。 |
 
 
-> `skill-management` 自身属于公共池 `general/`：安装时放 `~/.agents/skills/general/skill-management/`，再建一级相对软链 `skill-management -> general/skill-management`。`incident-dispatch` / `model-routing` 是历史顶层实体，保持现状。
+> `skill-management` 自身属于公共池 `general/`：安装时放 `~/.agents/skills/general/skill-management/`。**2026-12-20 起公共池顶层不再建一级软链**（分类目录即唯一入口；只扫一层的 DSH 用 `customSkillDirs` 注册三个分类目录，Claude Code 在 `~/.claude/skills/` 建软链指向分类真身）；旧机器残留的兼容软链只报 `legacy top-level alias`，`~/.agents/skills/ego-browser` 是 ego lite 自动重建的已知例外。`incident-dispatch` / `model-routing` 是历史顶层实体，保持现状。
 
 ### 依赖关系怎么理解
 
@@ -49,7 +50,7 @@ pascal-skills/
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
 - 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。项目自带的 `incident-*` 是 `incident-dispatch` 的内层执行流程，不复制其连接方式、字段与边界。
 - `skill-management` 不新增内部依赖：cc-switch、Hermes 分层与 Orca 来源标注指向 Hermes 的 `cross-agent-skill-library`，属于外部依赖，本仓库不复制其机制说明。
-- `wikipara` 自成一体：**权威源就在本仓库**，改动只在这里做，再复制到安装位置。parawiki 里那份是给 `bootstrap/init_vault.py --install-skill` 用的分发副本，方向永远是从这里同步过去，不许反向改。
+- `wikipara` 自成一体：**权威源就在本仓库**，改动只在这里做，再复制到安装位置。parawiki 里的分发副本已删，`--install-skill` 已停用，不再需要单向同步。
 
 ## 安装（单向复制）
 
@@ -60,7 +61,18 @@ cp -R skills/incident-dispatch ~/.agents/skills/
 # 不要这样做：软链接会把归档和使用耦合成一份，破坏隔离
 ```
 
-新 skill 的落点按 `~/.agents/skills/AGENTS.md` §2.1：放分类目录并建一级相对软链；示例里的 `incident-dispatch` 是历史顶层实体，保持现状。
+新 skill 的落点按 `~/.agents/skills/AGENTS.md`：放分类目录（2026-12-20 起顶层不再建一级软链）；示例里的 `incident-dispatch` 是历史顶层实体，保持现状。
+
+## 核对与发布（命令）
+
+```bash
+python3 -m unittest tests/registry/test_audit.py
+python3 skills/browser-cdp-control/tests/offline_selftest.py
+bash skills/wikipara/tests/run_all.sh
+bash skills/skill-management/scripts/skill-audit.sh --source "$PWD/skills"
+```
+
+`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目），`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 
@@ -71,7 +83,7 @@ cp -R skills/incident-dispatch ~/.agents/skills/
    - **判据/命令/坑变了** → 要回流；
    - **只是脱敏造成的措辞差异**（工作区名 → 通用表述）→ 正常，不算走偏。
 3. **脱敏后写入**：去掉工作区名、项目代号、内网路径、个人标识；命令与判据原样保留，不为了对齐而删内容。
-4. **提交**：`git commit -m 'chore(sync): <日期> 回流 <skill>：<为什么>'`，没有改动就不空提交，然后 `git push`。
+4. **提交**：`git commit -m 'chore(sync): <日期> 收口 <skill>：<为什么>'`，没有改动就不空提交，然后 `git push`。若发现判据丢失或泄漏，不提交、不推送，先恢复该节。
 
 ### 走偏评估（回流的重点，不是搬运）
 
