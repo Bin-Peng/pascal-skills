@@ -120,7 +120,7 @@ E 发现了关键事实：**不能蹭浏览器 cookie**。
 
 E 声明「`task/ego-1s/E` 全目录扫描确认无用户名/密码/cookie」。我没有采信，自己扫了一遍：
 
-- 从真实凭据笔记 `keys/local/wiki副本/SCB/MULTI-ENV/SCB账号密码.md` 的 `## scb sit kibana` 段提取 4 个候选 token
+- 从真实凭据笔记 `keys/local/<site>/MULTI-ENV/<site>账号密码.md` 的 `## <site> sit kibana` 段提取 4 个候选 token
 - 遍历 `task/ego-1s/E` 下所有文件（排除 `__pycache__`）做子串匹配
 
 **结果：无命中。凭据未落盘。**

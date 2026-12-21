@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ego-lite-over-VMCI transport for the SCB guest browser.
+"""ego-lite-over-VMCI transport for the <site> guest browser.
 
 Why: `ego-browser` has no host->guest transport (its `--ego-server-name` is a
 local Mojo named IPC, and neither host nor guest ego listens on TCP), and the
@@ -58,12 +58,12 @@ import uuid
 from pathlib import Path
 
 VM = Path(os.environ.get("VM_SH") or
-          Path.home() / ".agents/skills/win-vm-toolkit/scripts/vm.sh")
+          Path.home() / ".agents/skills/<vm-bridge-skill>/scripts/vm.sh")
 EGO_EXE = os.environ.get(
     "EGO_GUEST_EXE",
-    r"C:\Program Files\Citro Labs\ego lite\Application\Current\ego-browser.exe")
+    r"C:\Program Files\<vendor>\ego lite\Application\Current\ego-browser.exe")
 ALLOWED_HOSTS = ["<kibana-host>", "<kibana-host-2>"]
-DEFAULT_SPACE = "scb-kibana"
+DEFAULT_SPACE = "<site>-kibana"
 # One VMCI round trip costs ~6-7s of host wall time (transport + ego-browser
 # process start) while the guest-side script is ~0.1-0.5s. A hard host bound is
 # therefore mandatory: without it a stuck guest hangs the caller forever.
@@ -192,7 +192,7 @@ RUNNER_JS = r"""
 // 旧 PowerShell 路径把整份 base64 内联替换 __REQ_B64__。两条路共用这一份源码。
 const REQ = globalThis.__EGO_REQ ||
   JSON.parse(Buffer.from('__REQ_B64__', 'base64').toString('utf8'));
-const NAME = REQ.space || 'scb-kibana';
+const NAME = REQ.space || '<site>-kibana';
 // Monotonic clock: the guest VM suspends and its wall clock jumps (measured:
 // guestTotal=912169 against hostWall=18.2s). performance.now() cannot go
 // backwards; the fallback is only for runtimes without it, and the choice is
@@ -331,7 +331,7 @@ async function pick(task, targetId, wantUrl) {
       const tProbe = now();
       const probe = await page.evaluate(() => JSON.stringify({
         href: location.href, ready: document.readyState,
-        kbnChrome: !!document.querySelector('[data-test-subj="kibanaChrome"]'),
+        appChrome: !!document.querySelector('[data-test-subj="kibanaChrome"]'),
         hasKbnConfig: !!window.kbnConfig,
         body: document.body ? document.body.innerText.slice(0, 60) : ''
       })).catch((e) => JSON.stringify({ probeError: String(e) }));
@@ -589,7 +589,7 @@ _VM_SH_S = str(VM).replace('"', '\\"')
 
 
 def _fast_boot() -> str:
-    """复用 win-vm-toolkit 的配置加载与 vr()/put_f()/get_f()，不改 vm.sh。
+    """复用 <vm-bridge-skill> 的配置加载与 vr()/put_f()/get_f()，不改 vm.sh。
 
     显式的前置断言：vm.sh 不可读、或载入后 vr 不是函数 -> 直接以 BOOT_FAIL 退出，
     这样「启动失败」是 shell 层的可判读错误，不会被误当成「guest 侧没有残留」。
@@ -1204,11 +1204,11 @@ def run_request(request: dict, timeout: float = DEFAULT_OP_TIMEOUT,
     if transport == "fast":
         return run_request_fast(request, timeout, runner_js, expect_build)
     if not VM.exists():
-        raise EgoLiteGuestError("win-vm-toolkit vm.sh not found: %s" % VM)
+        raise EgoLiteGuestError("<vm-bridge-skill> vm.sh not found: %s" % VM)
     # Per-call assert of the startup invariant:
     # page_abort < ego_eval < guest_wait < host_bound.
     budget = check_budget(timeout)
-    nonce = "ego-scb-" + uuid.uuid4().hex
+    nonce = "ego-site-" + uuid.uuid4().hex
     req = dict(request, allowed_hosts=ALLOWED_HOSTS)
     if request.get("op") in ("evaluate", "screenshot", "goto") and "ensure_url" not in req:
         req["ensure_url"] = ENTRY_URL
@@ -1412,7 +1412,7 @@ def evaluate(expr: str, target_id=None, want_url=None, space=None,
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="ego-lite over VMCI (SCB guest)")
+    ap = argparse.ArgumentParser(description="ego-lite over VMCI (<site> guest)")
     ap.add_argument("op", choices=["targets", "goto", "evaluate", "screenshot", "finish"])
     ap.add_argument("--url")
     ap.add_argument("--js-file")
@@ -1424,7 +1424,7 @@ if __name__ == "__main__":
                     help="ms cap for the document ready-state wait (guest side); "
                          "best-effort, never raises (default 10000)")
     ap.add_argument("--probe-page", action="store_true",
-                    help="also report the target's url/readyState/kbnChrome on stderr")
+                    help="also report the target's url/readyState/appChrome on stderr")
     ap.add_argument("--timeout", type=float, default=None,
                     help="base bound for one VMCI round trip in seconds "
                          "(default: per op, targets=15 evaluate=30; minimum 14). "

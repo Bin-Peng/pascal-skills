@@ -2,7 +2,7 @@
 
 - 执行人：Changliang（路线 D）
 - 时间：2026-12-17 12:23–13:05（+07）
-- 环境：SCB SIT 本机 Fusion guest（Windows 11 ARM），`vmrun 1.17.0`
+- 环境：<site> SIT 本机 Fusion guest（Windows 11 ARM），`vmrun 1.17.0`
 - 版本：**未改运行版**（`~/.agents/skills/general/browser-cdp-control/scripts/` 三个文件哈希前后一致，见 §9）
 - 原始数据：`evidence/*.jsonl`（逐行，含 `run_id / phase / wall_ms / rc / nonce`）
 - 复跑：`scripts/README.md`（启停 + 六个测量脚本）
@@ -132,7 +132,7 @@ d1_listprocs_after_kill 2356ms -> ps_pids=[14216, 7156]   # 8524 已不在
 ### 1.5 两个必须处理的坑（都是实测踩出来的）
 
 1. **重复启动不报错，会变成两个轮询者抢请求。** 我的 `d2` 第一版在 cold 系列后忘了停掉最后一个常驻进程，于是暖跑 20 轮时**两个常驻进程同时在跑**（`ps_pids=[14216, 7156, 6604, 6916]`，归档为 `evidence/d2_roundtrip-CONTAMINATED-2residents.jsonl`，**该文件不计入任何结论**）。数据本身仍全部正确（per-nonce 文件名天然幂等），但这暴露了产品化必须做单实例锁。修正后的停止逻辑是「循环：读 heartbeat pid → 杀 → 删 heartbeat → 等 2.5s 看是否重现」，直到 heartbeat 不再出现。
-2. **guest `.ps1` 必须纯 ASCII。** 我在脚本里写了一句中文注释，PowerShell 5.1 按 ANSI 解码后直接报 `Try 语句缺少自己的 Catch 或 Finally 块 @line 43`，进程秒退（`rc=1`，`-noWait` 下完全看不到原因，只能靠阻塞跑一次才拿到）。改成纯 ASCII 注释后正常。这与 `win-vm-toolkit` 的坑 #3 一致，但这次是**注释**触发的，不是字符串。
+2. **guest `.ps1` 必须纯 ASCII。** 我在脚本里写了一句中文注释，PowerShell 5.1 按 ANSI 解码后直接报 `Try 语句缺少自己的 Catch 或 Finally 块 @line 43`，进程秒退（`rc=1`，`-noWait` 下完全看不到原因，只能靠阻塞跑一次才拿到）。改成纯 ASCII 注释后正常。这与 `<vm-bridge-skill>` 的坑 #3 一致，但这次是**注释**触发的，不是字符串。
 
 ---
 
@@ -225,7 +225,7 @@ d1_listprocs_after_kill 2356ms -> ps_pids=[14216, 7156]   # 8524 已不在
 - 宿主侧 `fileExistsInGuest` 对这类路径一律 `The file does not exist`（rc=255），`listDirectoryInGuest` 整个目录返回 **0 条**（不是少一条，是整个列表看不见）。
 - 修正：常驻进程写完必须 `Test-Path` 复核，失败写 `err-<nonce>-fail.res` 明确回话（不能靠宿主超时）。修正后 248–300 全部变成「约 700–840ms 内返回 err 标记」，边界干净可测。
 
-**换算公式：文件名可用长度 = 259 − (结果目录完整路径长度) − 1。** 用 `C:\egod\res`（11 字符）时是 247；若结果目录放在 `%TEMP%`（如 `C:\Users\pengbin\AppData\Local\Temp\egod\res`，45 字符）就只剩 ~213。**结果目录必须短，这是产品化时的硬约束。**
+**换算公式：文件名可用长度 = 259 − (结果目录完整路径长度) − 1。** 用 `C:\egod\res`（11 字符）时是 247；若结果目录放在 `%TEMP%`（如 `%USERPROFILE%\AppData\Local\Temp\egod\res`，45 字符）就只剩 ~213。**结果目录必须短，这是产品化时的硬约束。**
 
 ### 3.3 编码：中文 / emoji 都不乱码，也没有 BOM 污染
 
@@ -317,7 +317,7 @@ d1_listprocs_after_kill 2356ms -> ps_pids=[14216, 7156]   # 8524 已不在
 |---|---|
 | `browser-cdp-control/scripts/` 三个文件 | **未改动**。`ego_lite_vm.py` = `fc1dc030e9bc…`、`ego_web.py` = `86b72b9a5531…`（与 C 报告记录的前缀一致）；`find ~/.agents/skills/general/browser-cdp-control -newermt "2026-12-17 12:00"` → 无任何文件；顺带说明：该目录当前只有 `ego_lite_vm.py` / `ego_web.py` 等 8 个脚本，`kibana_query.py` 不在该目录（`find ~/.agents/skills -name 'kibana_query*'` 本次未命中），我全程只读、未创建/移动任何文件 |
 | `.vmrc` | `030e861d90910b24…`（与 C 记录一致，全程只读） |
-| 只动 SCB SIT | 是（`VM_VMX` 指向本机 SIT guest；未碰 UAT/prod/aws） |
+| 只动 <site> SIT | 是（`VM_VMX` 指向本机 SIT guest；未碰 UAT/prod/aws） |
 | 未写库、未发消息、未发布 | 是（本轮只做文件与进程操作） |
 | VMCI 独占 | 每个测量脚本入口都断言 `pgrep -fl 'vmrun|vm.sh run'` 为空才开跑 |
 | commit / push | **无** |

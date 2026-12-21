@@ -10,8 +10,10 @@ into the guest and streams one JSON request per VMCI round trip.
 Generic deployment: everything site-specific is environment-driven —
 VM_SH (guest bridge script with `run`/`cmd`), EGO_GUEST_EXE (guest ego-browser
 path), EGO_ALLOWED_HOSTS (comma-separated navigation allowlist; empty = allow
-any), EGO_SPACE (default ego task-space name), EGO_ENTRY_URL (recovery landing
-page; empty = never auto-navigate).
+any for normal navigation), EGO_SPACE (default ego task-space name),
+EGO_ENTRY_URL (recovery/entry landing page; empty = never auto-navigate; when
+set, its host must be in a non-empty EGO_ALLOWED_HOSTS or navigation fails
+closed).
 
 Verified contract (do not change casually):
 
@@ -33,7 +35,13 @@ Hard-won rules:
   Do not parse stdout: PowerShell wraps native stderr as NativeCommandError and
   pollutes it with unrelated prior-run text.
 * Reuse an existing task space by name so the guest's logged-in session is
-  reused; never create a new browser profile or close user pages.
+  reused; a missing space is created on demand (including by `targets`).
+  Never create a new browser profile or close user pages.
+* `targets` lists tabs in the claimed space. If the space has no http tab and
+  EGO_ENTRY_URL is configured, the allowlisted entry page is opened once
+  before listing (existing http tabs are never navigated); without it an
+  empty space simply returns its tab list. First use may pay the navigation
+  cost, later calls reuse the page.
 * ego lite kills ANY page JavaScript at a hard 15000ms (EGO_PAGE_JS_CAP_MS):
   there is no per-call and no env/config override (measured on the deployed
   ego lite build, 2026-12; see the budget block below). Page scripts that need
@@ -83,9 +91,11 @@ DEFAULT_SPACE = os.environ.get("EGO_SPACE", "generic-egoweb")
 DEFAULT_OP_TIMEOUT = 30.0
 OP_TIMEOUTS = {"targets": 15.0, "goto": 45.0, "screenshot": 30.0, "finish": 20.0,
                "evaluate": DEFAULT_OP_TIMEOUT}
-# Entry page used to recover a space whose tab was closed or never navigated.
-# Empty default ON PURPOSE: a generic caller must never have a real page
-# navigated by surprise; set EGO_ENTRY_URL explicitly to opt in.
+# Entry page used to recover a space whose tab was closed or never navigated,
+# and to seed a new/empty space on `targets`. Empty default ON PURPOSE: a
+# generic caller must never have a real page navigated by surprise; set
+# EGO_ENTRY_URL explicitly to opt in (and list its host in a non-empty
+# EGO_ALLOWED_HOSTS; auto-navigation fails closed otherwise).
 ENTRY_URL = os.environ.get("EGO_ENTRY_URL", "")
 
 
@@ -239,16 +249,15 @@ async function claim() {
   return out;
 }
 
-// Read-only: list what exists without creating a new space. Probing must never
-// leave an empty space behind.
-async function peek() {
-  const entries = await listTaskSpaces();
-  const mine = entries.filter((s) => s.name === NAME);
-  if (!mine.length) throw new Error('no task space named ' + NAME + '; create one with goto');
-  const entry = mine[0];
-  if (entry.ownership === 'user') return await claimTaskSpace(NAME);
-  if (entry.ownership === 'agentDelegatedToUser') return await takeOverTaskSpace(NAME);
-  return await useTaskSpace(NAME);
+// EGO_ENTRY_URL auto-navigation is opt-in and fail-closed: the host must be
+// present in a non-empty allowlist, otherwise refuse instead of navigating.
+function ensureUrlAllowed(rawUrl) {
+  const host = new URL(rawUrl).hostname;
+  const allowed = REQ.allowed_hosts || [];
+  if (!allowed.length || !allowed.includes(host))
+    throw new Error('ensure_url host not allowed: ' + host +
+                    ' (set EGO_ALLOWED_HOSTS to a non-empty allowlist including it)');
+  return rawUrl;
 }
 
 async function pick(task, targetId, wantUrl) {
@@ -285,10 +294,23 @@ async function pick(task, targetId, wantUrl) {
 }
 
 (async () => {
-  const task = (REQ.op === 'targets') ? await peek() : await claim();
+  const task = await claim();
   let out;
   if (REQ.op === 'targets') {
-    const tabs = await task.tabs();
+    let tabs = await task.tabs();
+    // A brand-new/empty task space has no http page yet. When an entry URL is
+    // explicitly configured, open it once (allowlist-checked, fail closed) and
+    // list again; NEVER navigate an existing http tab. Without ensure_url the
+    // claimed/created space simply returns its current (possibly empty) list.
+    if (!tabs.some((t) => (t.url || '').startsWith('http')) && REQ.ensure_url) {
+      const url = ensureUrlAllowed(REQ.ensure_url);
+      const page = tabs.length ? tabs[0].page : task.page('p1');
+      const tReady = now();
+      await page.goto(url);
+      await page.waitForLoadState(20000).catch(() => {});
+      timing.ready_ms = Math.round(now() - tReady);
+      tabs = await task.tabs();
+    }
     out = tabs.map((t) => ({ label: t.label, targetId: t.targetId, url: t.url,
                              title: t.title, active: t.active }));
   } else if (REQ.op === 'goto') {
@@ -312,13 +334,10 @@ async function pick(task, targetId, wantUrl) {
       const msg = String((e && e.message) || e);
       if (!REQ.ensure_url || msg.indexOf('no_target') !== 0)
         throw e;
-      const host = new URL(REQ.ensure_url).hostname;
-      const allowed = REQ.allowed_hosts || [];
-      if (allowed.length && !allowed.includes(host))
-        throw new Error('ensure_url host not allowed: ' + host);
+      const url = ensureUrlAllowed(REQ.ensure_url);
       const tabs0 = await task.tabs();
       page = tabs0.length ? tabs0[0].page : task.page('p1');
-      await page.goto(REQ.ensure_url);
+      await page.goto(url);
       await page.waitForLoadState(30000).catch(() => {});
     }
     // A freshly navigated page answers nothing until its main-frame navigation
@@ -485,7 +504,7 @@ def run_request(request: dict, timeout: float = DEFAULT_OP_TIMEOUT) -> dict:
     budget = check_budget(timeout)
     nonce = "ego-guest-" + uuid.uuid4().hex
     req = dict(request, allowed_hosts=ALLOWED_HOSTS)
-    if request.get("op") in ("evaluate", "screenshot", "goto") and "ensure_url" not in req:
+    if request.get("op") in ("targets", "evaluate", "screenshot", "goto") and "ensure_url" not in req:
         req["ensure_url"] = ENTRY_URL
     req_b64 = base64.b64encode(
         json.dumps(req, ensure_ascii=False).encode("utf-8")).decode("ascii")
@@ -687,7 +706,11 @@ def evaluate(expr: str, target_id=None, want_url=None, space=None,
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="ego-lite over VMCI (Windows guest browser)")
+    ap = argparse.ArgumentParser(
+        description="ego-lite over VMCI (Windows guest browser)",
+        epilog="targets auto-creates a missing task space; when EGO_ENTRY_URL is set "
+               "and the space has no http tab, targets navigates that allowlisted "
+               "(fail-closed) entry page once before listing tabs.")
     ap.add_argument("op", choices=["targets", "goto", "evaluate", "screenshot", "finish"])
     ap.add_argument("--url")
     ap.add_argument("--js-file")

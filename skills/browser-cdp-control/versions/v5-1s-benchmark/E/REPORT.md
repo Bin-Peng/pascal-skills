@@ -2,8 +2,8 @@
 
 - 执行人：路线 E worker（Orca dispatch `ctx_5dd139d4f613` / `task_2c4647f7068f`）
 - 时间：2026-12-17 12:58–13:20（+07）
-- 环境：SCB SIT，本机 Fusion guest（Windows 11 ARM），`vmrun 1.17.0`
-- 目标入口：`https://<kibana-host>/s/<space>/internal/search/es`，index `cbsdps-sit-*`，时间字段 `log_date_time`，窗口 `2026-12-13T00:00:00.000Z .. 2026-12-16T00:00:00.000Z`（历史窗口，计数稳定）
+- 环境：<site> SIT，本机 Fusion guest（Windows 11 ARM），`vmrun 1.17.0`
+- 目标入口：`https://<kibana-host>/s/<space>/internal/search/es`，index `<index-prefix>-sit-*`，时间字段 `log_date_time`，窗口 `2026-12-13T00:00:00.000Z .. 2026-12-16T00:00:00.000Z`（历史窗口，计数稳定）
 - 8 个 label：`l1_all` / `l2_asetbat` / `l3_error` / `l4_asetbat_error` / `l5_slow_sql` / `l6_onl` / `l7_warn` / `l8_has_trace`（与 `task/ego-verify-20261217105242/phase/filters.json` 完全一致的 KQL）
 - 原始数据：`evidence/*.jsonl`（每行 `run_id / phase / wall_ms / rc / nonce / expected / got / match`）
 - 复跑：`scripts/README.md`
@@ -45,7 +45,7 @@ x-elastic-internal-origin: Kibana
 Content-Type: application/json
 [Authorization: Basic ...] 或 [Cookie: sid=...]
 
-{"params":{"index":"cbsdps-sit-*","body":{
+{"params":{"index":"<index-prefix>-sit-*","body":{
    "size":0,"track_total_hits":true,
    "query":{"bool":{"filter":[{"range":{"log_date_time":{"gte":...,"lte":...}}}],
                      "must":[{"match_all":{}}]}},
@@ -66,7 +66,7 @@ KQL → ES DSL 直接 import 候选 `kibana_query.kql_to_es`（`scripts/e1_auth.
 
 **结论**：常驻 worker **不能**"蹭浏览器会话"。要跑 HTTP 直连，就必须给它**凭据**：要么 `Basic`（本轮实测可行，最简、无过期），要么 login API 换 `sid`（会过期，需要刷新）。本路建议的路线：**Basic**。
 
-> 凭据来源：本机 `keys/local/…/SCB账号密码.md` 的 `## scb sit kibana` 段（10 字符用户名 + 14 字符密码），**仅临时用**：push 到 guest 的 `C:\Windows\Temp\e1-cred.txt`（或 `C:\egoe\cred.txt`）→ 进程读入内存后**立即删除**。全仓 `task/ego-1s/E` 已扫描确认**不含**用户名/密码/cookie（见 §6）。
+> 凭据来源：本机 `keys/local/…/<site>账号密码.md` 的 `## <site> sit kibana` 段（10 字符用户名 + 14 字符密码），**仅临时用**：push 到 guest 的 `C:\Windows\Temp\e1-cred.txt`（或 `C:\egoe\cred.txt`）→ 进程读入内存后**立即删除**。全仓 `task/ego-1s/E` 已扫描确认**不含**用户名/密码/cookie（见 §6）。
 
 ### 1.3 逐轮毫秒（basic 10 轮，轮间 1 s；cookie 5 轮）
 
@@ -171,7 +171,7 @@ KQL → ES DSL 直接 import 候选 `kibana_query.kql_to_es`（`scripts/e1_auth.
 
 ### 3.3 独立基线（正确性判据，不是计时样本）
 
-`evidence/e3_baseline.jsonl`：**运行版** `kibana-log-query/scripts/kibana_query.py`（未改，`sha256 57912d27…`）`search --index cbsdps-sit-* --time-field log_date_time --size 0`，8 个 KQL 各跑一次：
+`evidence/e3_baseline.jsonl`：**运行版** `kibana-log-query/scripts/kibana_query.py`（未改，`sha256 57912d27…`）`search --index <index-prefix>-sit-* --time-field log_date_time --size 0`，8 个 KQL 各跑一次：
 
 ```
 l1_all=214593633  l2_asetbat=18768030  l3_error=2801256  l4_asetbat_error=1796573
@@ -243,7 +243,7 @@ l5_slow_sql=1271134  l6_onl=137015762  l7_warn=3323201  l8_has_trace=0
 |---|---|
 | **凭据不进输出/不进 git/不进对话** | 用户名/密码只存在于本机 `keys/local/…` 与**瞬时** guest 临时文件（进程启动即删，`cred_deleted=True` 已记录）；`task/ego-1s/E` 全目录扫描确认**无** 用户名/密码/cookie 子串；cookie 值只在 guest 内存/临时 `sid` 文件中，用完即删；报告只写"Basic / sid"机制与长度 |
 | 未改运行版 | `~/.agents/skills/general/browser-cdp-control/scripts/` 三个文件未动（`ego_lite_vm.py=fc1dc030e9bc…`、`ego_web.py=86b72b9a5531…`；只读 import，运行期仅内存替换 `RUNNER_JS`）；`kibana-log-query/scripts/kibana_query.py`（`57912d27…`）与候选 `kibana_query.py` 只读 import |
-| 只在 SCB SIT / 只读 | 全部请求为 `POST /internal/search/es`（`size:0` 聚合计数，不写索引）；无 login 以外的写操作（`/internal/security/login` 只建立会话）；未碰 UAT/prod |
+| 只在 <site> SIT / 只读 | 全部请求为 `POST /internal/search/es`（`size:0` 聚合计数，不写索引）；无 login 以外的写操作（`/internal/security/login` 只建立会话）；未碰 UAT/prod |
 | VMCI 独占 | 每个测量脚本入口断言 `pgrep -fl 'vmrun|vm.sh run'` 为空才开跑（每次均 `clear`） |
 | commit / push | **无** |
 | 清理 | 见 §7（guest `C:\egoe` 整棵删除并核验；宿主 tmp 清空；无 vmrun 残留） |
@@ -296,7 +296,7 @@ l5_slow_sql=1271134  l6_onl=137015762  l7_warn=3323201  l8_has_trace=0
 - `cleanup_verify.txt` — 收尾清理核验
 
 **scripts/**（`README.md` 给出复跑顺序）
-- 通用：`vr.sh`（vmrun 薄封装）、`creds.py`（读 `keys/local/…` 的 `## scb sit kibana` 段，只回内存）、`normalize_evidence.py`
+- 通用：`vr.sh`（vmrun 薄封装）、`creds.py`（读 `keys/local/…` 的 `## <site> sit kibana` 段，只回内存）、`normalize_evidence.py`
 - E1：`e1_auth.py` + `e1_auth.ps1`、`e1_basic.py` + `e1_basic.ps1`、`e1_measure.py` + `e1_measure.ps1`
 - E2：`e2_page.py`
 - E3：`resident_e.ps1`（guest 常驻）、`e3_baseline.py`、`e3_e2e.py`、`e_stop.sh`

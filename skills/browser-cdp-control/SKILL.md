@@ -27,9 +27,9 @@ metadata:
 | `BROWSER_VM_DRIVER` | vm 传输的 bridge driver 模块路径 | 空（归档版**无内置默认**，必须显式给） |
 | `VM_SH` | VMCI 桥脚本（`run` / `cmd` 两个子命令） | `~/.agents/skills/<vm-guest-bridge>/scripts/vm.sh` 占位 |
 | `EGO_GUEST_EXE` | guest 内 ego-browser.exe 路径 | `<vendor>` 占位，必须显式设 |
-| `EGO_ALLOWED_HOSTS` | 导航白名单（逗号分隔） | 空 = 不过滤 |
+| `EGO_ALLOWED_HOSTS` | 导航白名单（逗号分隔） | 空 = 普通导航不过滤；`EGO_ENTRY_URL` 自动导航要求非空且命中 |
 | `EGO_SPACE` | ego task space 默认名 | `generic-egoweb` |
-| `EGO_ENTRY_URL` | 空间无页时的兜底导航入口 | **空 = 永不自动导航**（防惊讶式翻页） |
+| `EGO_ENTRY_URL` | 空间无 http 标签页时的入口页（`targets`/`evaluate` 恢复共用） | **空 = 永不自动导航**（防惊讶式翻页）；设置后 host 必须命中非空 `EGO_ALLOWED_HOSTS`，否则 fail closed |
 | `EGO_ADAPTER_DIR` | ego_web.py 加载适配器的目录 | 本技能 `scripts/` |
 | `BU_ALLOWED_HOSTS` / `BU_GUEST_DIR` | browser-use-vm 白名单 / guest 部署目录 | 空 / `browser-use-local` |
 
@@ -272,6 +272,13 @@ tabs = env["value"]
 单动作 `ok=false` 时顶层只有 `error`。两条路径都必须先判 ok，再取值——直接下标取会
 `KeyError` 或静默拿到 `None`。
 
+**缺 space 与空空间判据**：两条 `targets` 路径都会在 space 不存在时自动创建（不再报
+`no task space ...; create one with goto`）。`ego_lite_vm.py targets`（单动作路径）在空间
+没有 http 标签页且显式配置了 `EGO_ENTRY_URL` 时，先按 `EGO_ALLOWED_HOSTS` 校验 host
+（白名单为空或未命中即 fail closed），再 `goto` 入口页并等加载完成后列出标签；已有 http
+标签页时绝不导航；未配置 `EGO_ENTRY_URL` 时新建空空间返回当前标签列表（可能为空），不报错。
+**首次调用会更慢**（自动创建 space + 可能导航入口页），**第二次起复用**已创建的 space/页面。
+
 动作类型各自独立成败：`goto{url}`、`eval{expr}`、`fill{selector,text}`、`click{selector}`、
 `waitfor{fn,timeout_ms}`、`tabs`、`wait{ms}`、`shot{path}`、`newpage{url?}`、`closepage{}`。
 
@@ -326,6 +333,8 @@ tabs = env["value"]
   对同一 URL 重新导航重建连接池。
 - 收尾：自建页用 `closepage`（显式 target_id）关，空间用 adapter 的 `finish` 收；不留标签、不留进程。
 - 归档版站点参数全部走环境变量（见开头表格）；`EGO_ENTRY_URL` 缺省为空 = 永不自动导航。
+  设置后仅当其 host 命中非空 `EGO_ALLOWED_HOSTS` 时，才会在空空间 `targets`/`evaluate`
+  恢复时导航入口页；已有 http 标签页不导航。`targets` 缺 space 自动创建，首次更慢、二次复用。
 
 
 ## 页面内查询结果的完整性门禁（跨平台通用）

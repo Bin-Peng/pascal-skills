@@ -130,6 +130,29 @@ check("C2 no options-form page.evaluate", "REQ.eval_timeout_ms" not in rjs
       and "page.evaluate(REQ.expr, {" not in rjs)
 check("C3 monotonic clock", "performance.now" in rjs and "clock: CLOCK" in rjs)
 check("C4 dual-stream guest pipe drain", "ReadToEndAsync" in src)
+# targets now claims/auto-creates a missing space (no read-only peek path) and
+# only navigates the opt-in entry URL when the space has no http tab.
+check("C5 targets uses claim() and old read-only peek is gone",
+      "const task = await claim();" in rjs and "function peek" not in rjs
+      and "never creates" not in src.lower())
+targets_block = rjs.split("if (REQ.op === 'targets')", 1)[1].split(
+    "} else if (REQ.op === 'goto')", 1)[0]
+check("C6 targets empty-space auto-create + ensure_url navigation path",
+      "let tabs = await task.tabs()" in targets_block
+      and "!tabs.some((t) => (t.url || '').startsWith('http'))" in targets_block
+      and "REQ.ensure_url" in targets_block
+      and "ensureUrlAllowed(REQ.ensure_url)" in targets_block
+      and "await page.goto(url)" in targets_block
+      and "waitForLoadState(20000)" in targets_block
+      and "tabs = await task.tabs()" in targets_block
+      and "no task space named" not in rjs,
+      "targets block present=%s" % ("REQ.op === 'targets'" in rjs))
+check("C7 ensure_url auto-navigation is allowlist fail-closed",
+      "if (!allowed.length || !allowed.includes(host))" in rjs
+      and "ensure_url host not allowed" in rjs)
+rr_block = re.search(r"def run_request\(.*?\n    req_b64", src, re.S)
+check("C8 run_request injects ensure_url for targets too",
+      bool(rr_block) and '("targets", "evaluate", "screenshot", "goto")' in rr_block.group(0))
 
 # --- D. batch request construction (stubbed transport; NO VM) ---------------
 captured = {}
