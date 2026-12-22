@@ -1,0 +1,45 @@
+schema_version: 1
+packet_id: ep-inv-example-001-S03-001
+investigation_id: inv-example-001
+slice_id: S03
+instruction_version: 1
+task:
+  task_id: "<actual-task-id>"
+  dispatch_id: "<actual-dispatch-id>"
+  round: challenge-1
+  follow_up_receipt: null
+question: "Does the retry spike precede the candidate change, contradicting H1?"
+scope:
+  environment: "example-test-environment"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T09:55:00+07:00"
+    end: "2026-01-01T10:05:00+07:00"
+    timezone: "+07:00"
+  filters: ["service=example-gateway"]
+  exclusions: ["health-check probes"]
+  sampling: "Bounded aggregate counts by minute."
+evidence:
+  - id: E1
+    type: query
+    source: "example read-only retry-count query (synthetic fixture)"
+    path: "evidence/S03/retry-counts-by-minute.md"
+    status: collected
+    sample_size: 10
+    collected_at: "2026-01-01T10:06:00+07:00"
+    reproducible: true
+    sha256: null
+    sensitivity: low
+finding:
+  status: contradicts
+  hypotheses: [H1]
+  observation: "The retry spike began five minutes before the candidate change."
+  interpretation: "This timing contradicts H1 as the initiating cause and supports testing an earlier trigger."
+uncertainty:
+  confidence: medium
+  gaps: ["Clock skew between sources is not yet validated."]
+  biases: []
+  uncovered: ["Longer pre-change baseline."]
+next_step: "Compare source clocks and test the earlier trigger as an alternative explanation."
+stop_reason: stage_complete
+wait_reason: null

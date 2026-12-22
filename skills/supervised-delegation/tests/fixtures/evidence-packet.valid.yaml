@@ -1,0 +1,61 @@
+schema_version: 1
+packet_id: ep-inv-example-001-S02-001
+investigation_id: inv-example-001
+slice_id: S02
+instruction_version: 1
+task:
+  task_id: "<actual-task-id>"
+  dispatch_id: "<actual-dispatch-id>"
+  round: probe-1
+  follow_up_receipt: null
+question: "Does the observed failure concentration align with the suspected change window?"
+scope:
+  environment: "example-test-environment"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:10:00+07:00"
+    timezone: "+07:00"
+  filters:
+    - "service=example-gateway"
+    - "status=timeout"
+  exclusions: ["health-check probes"]
+  sampling: "Deduplicated full window; bounded result set."
+evidence:
+  - id: E1
+    type: log
+    source: "example gateway log query (synthetic fixture)"
+    path: "evidence/S02/gateway-timeout-summary.md"
+    status: collected
+    sample_size: 12
+    collected_at: "2026-01-01T10:11:00+07:00"
+    reproducible: true
+    sha256: null
+    sensitivity: low
+  - id: E2
+    type: query
+    source: "example read-only latency query (synthetic fixture)"
+    path: "evidence/S02/retry-count.sql"
+    status: not_queried
+    sample_size: 0
+    collected_at: null
+    reproducible: true
+    sha256: null
+    sensitivity: low
+finding:
+  status: supports
+  hypotheses: [H1]
+  observation: "11 of 12 deduplicated failures occurred within three minutes after the candidate change."
+  interpretation: "Temporal correlation supports further testing of H1; it is not a root-cause conclusion."
+uncertainty:
+  confidence: medium
+  gaps:
+    - "Retry volume before and after the change is not yet verified."
+    - "The sample covers a synthetic test window only."
+  biases:
+    - "Selection may favor fail-fast requests."
+  uncovered:
+    - "Production traffic is outside this slice."
+next_step: "Run a minimal independent challenge on the change-to-failure timeline and inspect counterexamples."
+stop_reason: stage_complete
+wait_reason: null

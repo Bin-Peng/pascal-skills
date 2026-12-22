@@ -1,0 +1,53 @@
+schema_version: 2
+investigation_id: inv-example-001
+orca_run_id: "<actual-run-id>"
+coordinator: "coordinator-example"
+revision: 1
+status: active   # active | waiting_owner | waiting_ack | blocked | closing | closed
+goal: "Identify the verifiable cause of the bounded timeout pattern and state remaining uncertainty."
+acceptance:
+  - "Identify the contributing chain and bounded time window with readable evidence."
+  - "Evaluate key alternative explanations and list unresolved gaps."
+scope:
+  environment: "example-test-environment"
+  workspace: "path:<project-workspace>"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  permissions: read_only
+  out_of_scope: [production_change, data_write]
+budget:
+  max_parallel: 2
+  max_slices: 8
+  no_progress_limit: 2
+  deadline: "2026-01-01T12:00:00+07:00"
+  used_slices: 0
+confirmed_facts: []
+hypotheses:
+  - id: H1
+    statement: "The candidate change caused the timeout pattern."
+    status: open
+    supports_refs: []
+    contradicts_refs: []
+evidence_gaps:
+  - id: G1
+    question: "How do retry volume and upstream latency differ before and after the change?"
+    critical: true
+    status: open
+workers:
+  - slice_id: S01
+    task_id: "<actual-task-id>"
+    dispatch_id: "<actual-dispatch-id>"
+    instruction_version: 1
+    acked_version: 0
+    phase: waiting_ack
+    next_checkpoint_due: "2026-01-01T10:20:00+07:00"
+    packet_refs: []
+    receipt_ref: "operations/op-001.json"
+next_action:
+  type: verify_ack
+  slice_id: S01
+  reason: "Confirm the worker has applied the current instruction version before accepting new evidence."
+processed_events: []
+pending_operations: []
+stop_reason: null              # required when status is closed
+wait_reason: waiting_ack       # null when status is closing/closed
+outcome: null                  # success | partial | blocked | cancelled once closed

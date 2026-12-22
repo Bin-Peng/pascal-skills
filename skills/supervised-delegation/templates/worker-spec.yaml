@@ -1,0 +1,32 @@
+schema_version: 1
+investigation_id: inv-example-001
+slice_id: S02
+instruction_version: 1
+question: "Which evidence explains the observed timeout pattern within the bounded window?"
+hypotheses: [H1, H2]
+scope:
+  environment: "example-test-environment"
+  workspace: "path:<project-workspace>"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:15:00+07:00"
+    timezone: "+07:00"
+  allowed: [read_logs, read_metrics, read_only_queries]
+  prohibited: [write_database, restart_service, export_sensitive_data]
+  query_budget: "Bounded aggregate queries and small samples; validate filters first."
+input_evidence: [EP-001]
+deliverable: "Evidence Packet plus raw verifiable output under evidence/S02/."
+checkpoints:
+  - "Report immediately if a key hypothesis is contradicted, scope changes, or a permission or safety block appears."
+  - "Stop at the agreed slice boundary and send worker_done once with the final Evidence Packet."
+report_events:
+  - key_finding
+  - hypothesis_contradicted
+  - scope_change
+  - blocked_or_need_decision
+deadline: "2026-01-01T10:20:00+07:00"
+stop_conditions:
+  - "Evidence slice is complete and written to the shared evidence root."
+  - "Budget or deadline is exhausted; return partial evidence and stop reason."
+  - "Worker needs a decision or a safe stopping point; use ask and pause affected work."
