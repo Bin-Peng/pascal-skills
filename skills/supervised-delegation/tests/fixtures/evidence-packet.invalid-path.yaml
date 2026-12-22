@@ -1,0 +1,45 @@
+schema_version: 1
+packet_id: ep-inv-example-001-S02-004
+investigation_id: inv-example-001
+slice_id: S02
+instruction_version: 1
+task:
+  task_id: "<actual-task-id>"
+  dispatch_id: "<actual-dispatch-id>"
+  round: probe-1
+  follow_up_receipt: null
+question: "Does the evidence path stay inside the shared slice root?"
+scope:
+  environment: "example-test-environment"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:10:00+07:00"
+    timezone: "+07:00"
+  filters: []
+  exclusions: []
+  sampling: "Bounded sample."
+evidence:
+  - id: E1
+    type: log
+    source: "example log query (synthetic fixture)"
+    path: "evidence/S03/other-slice.md"
+    status: collected
+    sample_size: 1
+    collected_at: "2026-01-01T10:11:00+07:00"
+    reproducible: true
+    sha256: null
+    sensitivity: low
+finding:
+  status: insufficient
+  hypotheses: [H1]
+  observation: "The evidence path points at another slice."
+  interpretation: "The validator must reject a path outside this slice's directory."
+uncertainty:
+  confidence: low
+  gaps: ["No valid evidence was found."]
+  biases: []
+  uncovered: []
+next_step: "Write evidence under evidence/S02/ only."
+stop_reason: blocked
+wait_reason: null

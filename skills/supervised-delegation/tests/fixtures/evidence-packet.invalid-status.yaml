@@ -1,0 +1,45 @@
+schema_version: 1
+packet_id: ep-inv-example-001-S02-003
+investigation_id: inv-example-001
+slice_id: S02
+instruction_version: 1
+task:
+  task_id: "<actual-task-id>"
+  dispatch_id: "<actual-dispatch-id>"
+  round: probe-1
+  follow_up_receipt: null
+question: "Is the suspected cause confirmed?"
+scope:
+  environment: "example-test-environment"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:10:00+07:00"
+    timezone: "+07:00"
+  filters: []
+  exclusions: []
+  sampling: "Bounded sample."
+evidence:
+  - id: E1
+    type: log
+    source: "example log query (synthetic fixture)"
+    path: "evidence/S02/summary.md"
+    status: collected
+    sample_size: 1
+    collected_at: "2026-01-01T10:11:00+07:00"
+    reproducible: true
+    sha256: null
+    sensitivity: low
+finding:
+  status: confirmed
+  hypotheses: [H1]
+  observation: "A single sample was observed."
+  interpretation: "This wording must be rejected because confirmed is not an allowed finding status."
+uncertainty:
+  confidence: high
+  gaps: []
+  biases: []
+  uncovered: []
+next_step: "Use supports, contradicts, or insufficient with the appropriate uncertainty."
+stop_reason: stage_complete
+wait_reason: null

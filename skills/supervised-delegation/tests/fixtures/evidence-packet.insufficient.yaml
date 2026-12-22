@@ -1,0 +1,46 @@
+schema_version: 1
+packet_id: ep-inv-example-001-S04-001
+investigation_id: inv-example-001
+slice_id: S04
+instruction_version: 2
+task:
+  task_id: "<actual-task-id>"
+  dispatch_id: "<actual-dispatch-id>"
+  round: evidence-2
+  follow_up_receipt: null
+question: "Can the available logs establish whether the upstream timeout preceded connection-pool waiting?"
+scope:
+  environment: "example-test-environment"
+  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:10:00+07:00"
+    timezone: "+07:00"
+  filters: ["service=example-gateway"]
+  exclusions: []
+  sampling: "All available records in the authorized window."
+evidence:
+  - id: E1
+    type: log
+    source: "example gateway log query (synthetic fixture)"
+    path: "evidence/S04/gateway-errors.md"
+    status: failed
+    sample_size: 0
+    collected_at: "2026-01-01T10:11:00+07:00"
+    reproducible: true
+    sha256: null
+    sensitivity: low
+    note: "Query timed out; no conclusion drawn."
+finding:
+  status: insufficient
+  hypotheses: [H1, H2]
+  observation: "The required log slice was not captured because the read-only query timed out."
+  interpretation: "There is not enough evidence to distinguish H1 from H2."
+uncertainty:
+  confidence: low
+  gaps: ["Upstream timing records are missing for the target window."]
+  biases: []
+  uncovered: ["No evidence was collected from the failed query."]
+next_step: "Retry with a narrower read-only aggregate query or mark the gap as blocking."
+stop_reason: budget_exhausted
+wait_reason: null

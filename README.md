@@ -35,6 +35,7 @@ pascal-skills/
 
 | skill | 用途 | 依赖 |
 | --- | --- | --- |
+| [supervised-delegation](skills/supervised-delegation/SKILL.md) | 监督式委派协议：Bot 持有目标、验收与 Investigation State，Harness 只提交当前切片的 Evidence Packet；支持按需 Challenge、事件驱动监督、ACK 与版本差异降级。确定性、单步、无需根据中间证据改变方向的任务继续直接处理或一次性委派，不用本 Skill。 | 外部：Orca 官方 `orchestration` Skill（`"${ORCA_CLI_COMMAND:-orca}" skills get orchestration`）与 Orca CLI。 |
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多源取证的并行分工：一次任务要同时看两个以上信息面、或同一面有多个独立条目、或要串行查十几次才凑齐时，默认用 Orca 并行派工；worker 只交事实与指针，由一人汇总。涵盖**排障、性能归因、耗时排名、对账与审计**。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`；项目内的查询方法仍由项目自己的 `incident-*` 规定（没有项目的就用通用判据）。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
 | [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |
@@ -48,7 +49,8 @@ pascal-skills/
 
 - **外部依赖**是 skill 文本之外必须存在的东西：CLI、服务、目标仓库的规则文件。缺了它，skill 里的命令跑不通——先装工具，而不是改写 skill 绕过。
 - **skill 之间的依赖**只写「去哪个 skill 看细则」，**不复制对方内容**。两处各写一遍必然漂移；改一处，另一处只留指针。
-- 目前只有一处内部依赖：`incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。项目自带的 `incident-*` 是 `incident-dispatch` 的内层执行流程，不复制其连接方式、字段与边界。
+- `supervised-delegation` 的外部依赖是运行时版本匹配的 Orca 官方 `orchestration` Skill 与 Orca CLI；其 references/templates 定义监督协议与静态结构，不复制官方 CLI 细则。`incident-dispatch` 只负责多源取证的并行分工，可与本 Skill 叠加使用但不互为前置。
+- `incident-dispatch` §2 的「哪类活派给哪条 harness、哪个模型出结论」指向 `model-routing`；`model-routing` 反向指回取证分工，两者可以单独使用。项目自带的 `incident-*` 是 `incident-dispatch` 的内层执行流程，不复制其连接方式、字段与边界。
 - `skill-management` 不新增内部依赖：cc-switch、Hermes 分层与 Orca 来源标注指向 Hermes 的 `cross-agent-skill-library`，属于外部依赖，本仓库不复制其机制说明。
 - `wikipara` 自成一体：**权威源就在本仓库**，改动只在这里做，再复制到安装位置。parawiki 里的分发副本已删，`--install-skill` 已停用，不再需要单向同步。
 
@@ -68,12 +70,13 @@ cp -R skills/incident-dispatch ~/.agents/skills/
 ```bash
 python3 -m unittest tests/registry/test_audit.py
 python3 -B -m unittest discover -s skills/skill-management/scripts/tests -t skills/skill-management/scripts -v
+python3 -m unittest discover -s skills/supervised-delegation/tests -p 'test_*.py'
 python3 skills/browser-cdp-control/tests/offline_selftest.py
 bash skills/wikipara/tests/run_all.sh
 bash skills/skill-management/scripts/skill-audit.sh --source "$PWD/skills"
 ```
 
-`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目）、阶段 1/2 统一资产/来源视图、阶段 3 统一 Marketplace Provider / 只读更新候选（`/api/providers`、`/api/provider/*`），以及阶段 4 受控 Skill 写入计划/确认/备份/回滚（`/api/ops/*`，默认 dry-run + 一次性确认 token）；`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
+`supervised-delegation/tests` 是纯标准库、零网络的静态契约测试（YAML 子集解析 + 模板/fixture 校验），不调用 Orca 或真实环境，也不随运行包安装。`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目），`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 
