@@ -201,7 +201,7 @@ bash scripts/skill-audit.sh --project "$PROJECT" --source "$SOURCE_ROOT/skills"
 
 第 2 项（一级别名）随之退役：分类目录即唯一入口，`TOP-LEVEL-REAL` 只剩历史遗留或安装器直接落盘的实例。
 
-### 三层浏览（只读）
+### 三层浏览 + Skill 市场
 
 按「公共池分类 / Bot 私有 / 项目」三层看本机 Skill，并显示每个 Skill 被哪些客户端软链引用、软链是否落在分类目录、是否悬空：
 
@@ -212,9 +212,23 @@ python3 scripts/skill-browser.py --port 8799
 python3 scripts/skill-browser.py --export /tmp/skills.html
 ```
 
-覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。只读约束：仅监听 `127.0.0.1`，只接受 GET/HEAD，`/api/skill` 只读白名单根内的 `SKILL.md`，不做任何写入；安装/迁移仍按本文 §3、§5 执行。「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。
+覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。浏览与审计保持只读（仅 GET/HEAD；`/api/skill` 只读白名单根内的 `SKILL.md`）；「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容），且不含市场写操作（市场页签只显示禁用说明）。要对外分享先确认这三层都能公开，或只截单项页面。
 
-`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容）。要对外分享先确认这三层都能公开，或只截单项页面。
+#### Skill 市场页签（浏览 / 安装 / 更新 / 卸载）
+
+「市场」页签内置两个来源，只读浏览与写操作都在同一页面完成：
+
+| 来源 | 接入方式 | 说明 |
+| --- | --- | --- |
+| `skills.sh` | 抓取 `https://www.skills.sh/`（`/hot`、`/trending`）HTML 内嵌的 Next.js RSC `initialSkills`（约 568 个可解析 GitHub 条目），内存 + `~/.agents/skill-market/cache/` 缓存 | `https://skills.sh/api/v1/*` 需要 Vercel OIDC token，本机不可用；官方 CLI `npx skills add <owner/repo>` 会往扁平目录/客户端软链写入，**不直接调用它**，改为解析来源 repo 后用本机治理路径下载安装 |
+| `anthropics/skills` | GitHub API `repos/anthropics/skills` + `git/trees/<commit>?recursive=1`（ETag 磁盘缓存），`raw.githubusercontent.com` 取 `skills/<name>/SKILL.md` 与全部文件 | 当前 19 个 `skills/<name>`；记录 commit sha；无 token 时 60 次/小时限流，命中限流会返回明确错误并尽量使用旧缓存 |
+
+- 浏览：列表显示名称、来源 repo、安装次数/星数、是否官方、是否已安装（与本机公共池/Bot/项目三层及市场索引比对）；支持搜索过滤（skills.sh 搜索在本地 568 条缓存内过滤，服务端也支持 `?q=`），点条目查看 SKILL.md 预览（优先读本机已装副本，否则按 commit sha 从来源抓取）。
+- 安装：目标层级可选 **公共池分类**（`external/general/scenario/learned`）、**Bot 私有**（`~/.orca/bots/<bot>/skills/`）、**项目**（`~/.agents/skill-audit.json` 的 projects 或手填项目根）。前端先调 `/api/market/plan` 展示计划（写入路径、文件清单/大小/sha256、来源 URL/commit），用户点确认后才带 `plan_id` 执行；同名冲突默认拒绝，显式勾选覆盖才先备份旧版本。下载的每个文件都会校验 git blob sha 与 `SKILL.md` front matter `name` == 目录名。
+- 更新：来源元数据集中记在 `~/.agents/skill-market/index.json`（不往 skill 目录塞 `.skill-source.json`，避免污染 skill 目录造成 Git/审计困惑）；按已记录 repo/commit/文件 blob sha 与上游对比，给出「有更新 / 已最新 / 来源未知 / 错误」，本地文件被改动会标出 `本地有改动`。更新先备份旧版本，再原子替换并校验；失败自动回滚。支持全部更新（先列计划再确认）。
+- 卸载：先展示将删除的路径与文件清单，确认后先完整备份再 `shutil.rmtree`；只允许删除 `<pool>/{external,general,scenario,learned}/<name>`、`~/.orca/bots/<bot>/skills/<name>`、`<project>/.agents/skills/<name>` 这一层，用 realpath 校验且拒绝软链；不会自动改客户端投影，若仍有软链指向它由审计提示。
+- 安全边界（实现位置：`scripts/skill_market.py` + `scripts/skill-browser.py` 的 `Handler`）：服务只监听 `127.0.0.1`；每个进程启动生成随机 token 注入页面，写端点强制 `X-SkillManage-Token` 头 + Host/Origin/Referer/Sec-Fetch-Site 同源检查，无 token 或跨源 403；所有写目标经 realpath 白名单校验（禁止 `..`、根目录、软链逃逸，删除目标深度必须精确）；出站 HTTP 只允许固定主机白名单（`www.skills.sh`、`api.github.com`、`raw.githubusercontent.com`、`github.com` 的 archive/release、`codeload.github.com` 等），不接受页面传入任意 URL；下载按 git tree 只取目录内相对路径、拒绝软链/非普通文件并校验 blob sha，防 zip-slip/路径穿越；写入先落同父目录临时目录再原子 rename，归档在 `~/orca-archives/skill-installs/<timestamp>-<name>/` 并写 `manifest.json`（来源、commit、文件 sha256、旧版本备份 `backup/`、日志、状态 success/failed/rolled_back）。
+- 只读降级：`--export` 静态快照与无 token 页面禁用市场写按钮；未装 `npx` 不影响本工具（完全不依赖外部 CLI），页面显示的 `npx skills add ...` 仅作来源说明。
 
 ### 图形入口（skillManage.app，可选）
 
@@ -260,7 +274,7 @@ open -a skillManage
 
 ## 8. 边界
 
-- 不删除任何 skill；删除要 owner 明确同意，先备份，再改索引。
+- 不删除任何 skill；删除要 owner 明确同意，先备份，再改索引（市场页签的卸载是逐次确认 + 自动备份的特例）。
 - 不擅自改其他 bot 的私有 skill 目录；跨 bot 转交要 owner 决定。
 - 不替 owner 决定命名、合并、下线；本 skill 只给判据和影响。
 - 不在别人的工作区里做迁移；只改被授权的那一个仓库/目录。

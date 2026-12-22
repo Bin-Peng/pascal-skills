@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local browser for the three Skill layers on this machine.
+"""Local browser + Skill market for the three Skill layers on this machine.
 
 Layers shown:
   1. public pool   ~/.agents/skills/{external,general,scenario,learned}/<name>/
@@ -9,9 +9,11 @@ Layers shown:
 Plus client projections (~/.claude/skills, ~/.codex/skills, ~/.pi/agent/skills,
 ~/.dsh/skills, ~/.config/opencode/skills) with link health.
 
-Read-only by construction: the only HTTP methods handled are GET and HEAD; the
-single file-reading endpoint is whitelisted to skill roots; every scan opens
-files for reading only and keeps its cache in memory.
+Browse/audit endpoints are GET/HEAD only.  Market write endpoints (POST
+/api/market/plan|install|update|uninstall) are implemented in skill_market.py
+and require a per-process random token injected into the page
+(X-SkillManage-Token) plus same-origin checks; every path is realpath-checked
+against the write whitelist.  --export stays a read-only static snapshot.
 
 Usage:
   python3 skill-browser.py                      # serve on 127.0.0.1:8765
@@ -22,9 +24,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -33,6 +37,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+sys.dont_write_bytecode = True
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import skill_market as market  # noqa: E402  (same directory, released together)
 
 HOME = Path.home()
 POOL = HOME / ".agents/skills"
@@ -59,6 +69,14 @@ AUDIT_TIMEOUT = 60
 
 _CACHE: dict = {"at": 0.0, "data": None}
 _LOCK = threading.Lock()
+WRITE_METHODS = ("POST",)
+WRITE_TOKEN_HEADER = "X-SkillManage-Token"
+
+
+def invalidate_inventory() -> None:
+    with _LOCK:
+        _CACHE["at"] = 0.0
+        _CACHE["data"] = None
 
 
 # --------------------------------------------------------------------------
@@ -176,6 +194,27 @@ def layer_roots() -> list[Path]:
         candidate = Path(project) / ".agents/skills"
         if candidate.is_dir():
             roots.append(candidate.resolve())
+    # Installed skills recorded in the market index may live in a manual
+    # project root that is not in skill-audit.json; allow reading their roots
+    # only after the same whitelist validation used for writes.
+    try:
+        for entry in market.load_index()["skills"].values():
+            try:
+                root_real, _meta = market.resolve_root(
+                    {
+                        "layer": entry.get("layer"),
+                        "category": entry.get("category"),
+                        "bot": entry.get("bot"),
+                        "project": entry.get("project"),
+                    },
+                    create=False,
+                )
+            except market.MarketError:
+                continue
+            if root_real.is_dir() and root_real not in roots:
+                roots.append(root_real)
+    except Exception:
+        pass
     return roots
 
 
@@ -594,10 +633,223 @@ def run_audit() -> tuple[int, dict]:
 
 
 # --------------------------------------------------------------------------
+# market helpers
+# --------------------------------------------------------------------------
+def _installed_by_name() -> dict:
+    data = inventory()
+    out: dict = {}
+    for layer in ("public", "bot", "project"):
+        for record in data["layers"].get(layer, []) or []:
+            out.setdefault(record["name"], []).append(
+                {
+                    "layer": layer,
+                    "path": record["path"],
+                    "real_path": record["real_path"],
+                    "category": record.get("category"),
+                    "bot": record.get("bot"),
+                    "project": record.get("project"),
+                    "kind": record.get("kind"),
+                    "has_skill_md": record.get("has_skill_md"),
+                }
+            )
+    # merge market index entries (covers manual project roots not in the registry)
+    try:
+        seen_paths = {hit["path"] for hits in out.values() for hit in hits}
+        for entry in market.load_index()["skills"].values():
+            path = entry.get("path")
+            name = entry.get("name")
+            if not path or not name or path in seen_paths:
+                continue
+            real = Path(path)
+            if not real.is_dir() or real.is_symlink():
+                continue
+            out.setdefault(name, []).append(
+                {
+                    "layer": entry.get("layer"),
+                    "path": path,
+                    "real_path": str(real.resolve()),
+                    "category": entry.get("category"),
+                    "bot": entry.get("bot"),
+                    "project": entry.get("project"),
+                    "kind": "dir",
+                    "has_skill_md": (real / "SKILL.md").is_file(),
+                }
+            )
+            seen_paths.add(path)
+    except Exception:
+        pass
+    return out
+
+
+def market_listing(source: str, view: str, refresh: bool, q: str, limit: int) -> tuple[int, dict]:
+    result = market.list_market(source, view=view or None, refresh=refresh)
+    installed = _installed_by_name()
+    needle = (q or "").strip().lower()
+    items = []
+    for item in result.get("items", []):
+        if needle:
+            hay = " ".join(
+                str(item.get(key) or "")
+                for key in ("name", "skill_id", "repo", "source", "description", "path")
+            ).lower()
+            if needle not in hay:
+                continue
+        entry = dict(item)
+        hits = installed.get(item.get("name"), [])
+        entry["installed"] = hits
+        entry["is_installed"] = bool(hits)
+        items.append(entry)
+    total = len(items)
+    try:
+        limit = max(1, min(int(limit), 600))
+    except (TypeError, ValueError):
+        limit = 200
+    payload = {
+        "ok": True,
+        "provider": result.get("provider", source),
+        "view": result.get("view", view),
+        "mode": result.get("mode"),
+        "endpoint": result.get("endpoint"),
+        "fetched_at": result.get("fetched_at"),
+        "cached": result.get("cached", False),
+        "warning": result.get("warning"),
+        "api_note": result.get("api_note"),
+        "commit": result.get("commit"),
+        "repo": result.get("repo"),
+        "stars": result.get("stars"),
+        "repo_description": result.get("repo_description"),
+        "total": total,
+        "shown": min(total, limit),
+        "limit": limit,
+        "items": items[:limit],
+    }
+    return 200, payload
+
+
+def market_detail(query: dict) -> tuple[int, dict]:
+    source = (query.get("source") or query.get("provider") or [""])[0]
+    name = (query.get("name") or query.get("skill_id") or [""])[0]
+    repo = (query.get("repo") or [""])[0]
+    refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    if source not in ("skills.sh", "anthropics"):
+        return 400, {"ok": False, "error": "source 必须是 skills.sh 或 anthropics"}
+    try:
+        name = market._valid_name(name)
+    except market.MarketError as exc:
+        return exc.status, exc.as_dict()
+    installed = _installed_by_name().get(name, [])
+    for hit in installed:
+        real = hit.get("real_path")
+        if not real:
+            continue
+        entry = Path(real) / "SKILL.md"
+        if not entry.is_file():
+            continue
+        text = _read_text(entry)
+        if text is None:
+            continue
+        frontmatter, raw = parse_frontmatter(text)
+        return 200, {
+            "ok": True,
+            "local": True,
+            "name": name,
+            "source": source,
+            "repo": repo or ("anthropics/skills" if source == "anthropics" else ""),
+            "skill_id": name,
+            "path": str(entry),
+            "installed": installed,
+            "frontmatter": frontmatter,
+            "frontmatter_raw": raw,
+            "content": text,
+            "note": "从本机已安装副本读取 SKILL.md",
+        }
+    payload = {"provider": source, "skill_id": name, "name": name, "repo": repo}
+    try:
+        data = market.fetch_remote_skill_md(payload, refresh=refresh)
+    except market.MarketError as exc:
+        return exc.status, exc.as_dict()
+    data["source"] = source
+    data["installed"] = installed
+    data["local"] = False
+    return 200, data
+
+
+def market_updates(force: bool) -> tuple[int, dict]:
+    payload = market.check_updates(force=force)
+    entries = market.load_index()["skills"]
+    data = inventory(force=False)
+    indexed_paths = set(entries.keys())
+    seen = set()
+    for layer in ("public", "bot", "project"):
+        for record in data["layers"].get(layer, []) or []:
+            path = record["path"]
+            if path in seen or path in indexed_paths:
+                continue
+            seen.add(path)
+            payload["items"].append(
+                {
+                    "key": path,
+                    "name": record["name"],
+                    "path": path,
+                    "layer": record["layer"],
+                    "category": record.get("category"),
+                    "bot": record.get("bot"),
+                    "project": record.get("project"),
+                    "kind": record.get("kind"),
+                    "source": {},
+                    "installed_commit": None,
+                    "latest_commit": None,
+                    "status": "unknown_source",
+                    "local_modified": False,
+                    "error": None,
+                    "note": "本机已安装但无市场来源记录" if record.get("kind") != "symlink" else "软链条目，来源由上游管理",
+                    "uninstallable": record.get("kind") != "symlink" and record.get("has_skill_md", False),
+                }
+            )
+    summary = {"update_available": 0, "up_to_date": 0, "unknown_source": 0, "error": 0, "local_modified": 0, "missing": 0}
+    for item in payload["items"]:
+        status = item.get("status")
+        if status in summary:
+            summary[status] += 1
+        if item.get("local_modified"):
+            summary["local_modified"] += 1
+        item.setdefault("uninstallable", status != "missing")
+    payload["summary"] = summary
+    payload["total"] = len(payload["items"])
+    return 200, payload
+
+
+def market_status_payload() -> dict:
+    bots = []
+    try:
+        bots = sorted(
+            p.name
+            for p in BOTS_ROOT.iterdir()
+            if p.is_dir() and not p.is_symlink() and p.name != "group-ai"
+        )
+    except OSError:
+        bots = []
+    reg = registry()
+    status = market.market_status()
+    status.update(
+        {
+            "ok": True,
+            "bots": bots,
+            "projects": reg["projects"],
+            "registry_ok": reg["ok"],
+            "registry_error": reg["error"],
+            "views": list(market.SKILLS_SH_VIEWS.keys()),
+            "static": False,
+        }
+    )
+    return status
+
+
+# --------------------------------------------------------------------------
 # HTTP
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
-    server_version = "skill-browser/1.0"
+    server_version = "skill-browser/2.0"
     sys_version = ""
     protocol_version = "HTTP/1.1"
 
@@ -615,6 +867,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
         for key, value in (extra or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -626,8 +880,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, body, "application/json; charset=utf-8", head_only=head_only)
 
     def _method_not_allowed(self):
-        body = json.dumps({"error": "read-only server: only GET and HEAD are allowed"}, ensure_ascii=False).encode()
-        self._send(405, body, "application/json; charset=utf-8", {"Allow": "GET, HEAD"})
+        body = json.dumps(
+            {"error": "method not allowed: GET/HEAD for reads, POST for token-protected market writes"},
+            ensure_ascii=False,
+        ).encode()
+        self._send(405, body, "application/json; charset=utf-8", {"Allow": "GET, HEAD, POST"})
 
     def do_GET(self):
         self._dispatch(False)
@@ -635,13 +892,128 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self._dispatch(True)
 
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        route = parsed.path.rstrip("/") or "/"
+        try:
+            if route not in (
+                "/api/market/plan",
+                "/api/market/install",
+                "/api/market/update",
+                "/api/market/uninstall",
+            ):
+                self.close_connection = True
+                self._json(404, {"ok": False, "error": "not found", "path": route})
+                return
+            auth_error = self._check_write_auth()
+            if auth_error is not None:
+                self.close_connection = True
+                self._json(auth_error[0], auth_error[1])
+                return
+            try:
+                body = self._read_json_body()
+            except market.MarketError as exc:
+                self.close_connection = True
+                self._json(exc.status, exc.as_dict())
+                return
+            try:
+                if route == "/api/market/plan":
+                    action = body.get("action")
+                    if action == "install":
+                        payload = market.plan_install(body)
+                    elif action == "uninstall":
+                        payload = market.plan_uninstall(body)
+                    elif action == "update":
+                        payload = market.plan_update(body)
+                    else:
+                        raise market.ValidationError("action 必须是 install / update / uninstall")
+                elif route == "/api/market/install":
+                    payload = market.execute_install(body)
+                    invalidate_inventory()
+                elif route == "/api/market/update":
+                    payload = market.execute_update(body)
+                    invalidate_inventory()
+                else:
+                    payload = market.execute_uninstall(body)
+                    invalidate_inventory()
+                self._json(200, payload)
+            except market.MarketError as exc:
+                if route in ("/api/market/install", "/api/market/update", "/api/market/uninstall"):
+                    invalidate_inventory()
+                self._json(exc.status, exc.as_dict())
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "code": "internal_error"})
+        except Exception as exc:
+            try:
+                self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            except Exception:
+                pass
+
+    def _allowed_hosts(self) -> set:
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            hosts |= {"127.0.0.1", "localhost"}
+        return hosts
+
+    def _check_write_auth(self):
+        hosts = self._allowed_hosts()
+        host_header = (self.headers.get("Host") or "").strip().lower()
+        if host_header not in hosts:
+            return 403, {"ok": False, "error": "Host 头不是本机回环地址，拒绝写请求", "code": "bad_host"}
+        token = self.headers.get(WRITE_TOKEN_HEADER) or ""
+        if not token:
+            return 403, {"ok": False, "error": "缺少写操作 token（X-SkillManage-Token）", "code": "missing_token"}
+        if not hmac.compare_digest(token, self.server.token):
+            return 403, {"ok": False, "error": "写操作 token 无效", "code": "invalid_token"}
+        origin = self.headers.get("Origin")
+        if origin:
+            o = urlparse(origin)
+            if o.scheme != "http" or o.netloc.lower() not in hosts:
+                return 403, {"ok": False, "error": "Origin 不是同源页面，拒绝写请求", "code": "bad_origin"}
+        referer = self.headers.get("Referer")
+        if referer:
+            r = urlparse(referer)
+            if r.scheme != "http" or r.netloc.lower() not in hosts:
+                return 403, {"ok": False, "error": "Referer 不是同源页面，拒绝写请求", "code": "bad_referer"}
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in ("same-origin", "none"):
+            return 403, {"ok": False, "error": "跨站写请求被拒绝", "code": "cross_site"}
+        return None
+
+    def _read_json_body(self) -> dict:
+        raw_len = self.headers.get("Content-Length") or "0"
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise market.ValidationError(f"Content-Length 非法：{raw_len!r}") from exc
+        if length <= 0:
+            raise market.ValidationError("POST 请求体为空（需要 JSON）")
+        if length > market.MAX_POST_BYTES:
+            err = market.ValidationError(f"POST 请求体超过 {market.MAX_POST_BYTES} bytes")
+            err.status = 413
+            raise err
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            err = market.ValidationError("Content-Type 必须是 application/json")
+            err.status = 415
+            raise err
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise market.ValidationError(f"JSON 解析失败：{exc}") from exc
+        if not isinstance(data, dict):
+            raise market.ValidationError("请求体必须是 JSON 对象")
+        return data
+
     def _dispatch(self, head_only: bool):
         parsed = urlparse(self.path)
         route = parsed.path.rstrip("/") or "/"
         query = parse_qs(parsed.query)
         try:
             if route in ("/", "/index.html"):
-                page = render_page()
+                page = render_page(self.server.token)
                 self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", head_only=head_only)
             elif route == "/api/inventory":
                 force = query.get("refresh", ["0"])[0] not in ("0", "", "false")
@@ -657,6 +1029,26 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/audit":
                 code, payload = run_audit()
                 self._json(code, payload, head_only=head_only)
+            elif route == "/api/market":
+                source = (query.get("source") or ["skills.sh"])[0]
+                view = (query.get("view") or ["all-time"])[0]
+                refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+                q = (query.get("q") or [""])[0]
+                limit = query.get("limit", ["200"])[0]
+                try:
+                    code, payload = market_listing(source, view, refresh, q, limit)
+                except market.MarketError as exc:
+                    code, payload = exc.status, exc.as_dict()
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/market/detail":
+                code, payload = market_detail(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/market/updates":
+                refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+                code, payload = market_updates(force=refresh)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/market/status":
+                self._json(200, market_status_payload(), head_only=head_only)
             else:
                 self._json(404, {"error": "not found", "path": route}, head_only=head_only)
         except Exception as exc:  # never take the server down
@@ -670,6 +1062,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def __init__(self, server_address, handler_class, token: str):
+        self.token = token
+        super().__init__(server_address, handler_class)
+
 
 # --------------------------------------------------------------------------
 # page
@@ -677,10 +1073,11 @@ class Server(ThreadingHTTPServer):
 PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Skill 三层浏览（只读）</title>
+<title>Skill 管理与市场</title>
 <script>
 (function(){try{var m=localStorage.getItem('skill-browser-theme');if(m==='light'||m==='dark')document.documentElement.dataset.theme=m;}catch(e){}})();
 </script>
+<script>window.__SM_TOKEN__ = "__SM_TOKEN__";</script>
 <style>
 :root{
   color-scheme:dark;
@@ -774,12 +1171,32 @@ pre.wide{max-height:none}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .toolbar select,header select{background:var(--field-bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
 .hide{display:none!important}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.danger{color:var(--bad);border-color:var(--pill-bad-line)}
+button:disabled{opacity:.5;cursor:not-allowed}
+.row.mk{grid-template-columns:minmax(120px,1.15fr) 108px 78px minmax(100px,1.4fr) 88px!important}
+.mk-form{border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0;background:var(--panel)}
+.mk-field{display:grid;grid-template-columns:92px 1fr;gap:6px 8px;align-items:center;margin:6px 0}
+.mk-field label{color:var(--dim);font-size:12px}
+.mk-field input[type=text],.mk-field select{background:var(--field-bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 8px;width:100%}
+.mk-field input[type=checkbox]{justify-self:start}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:100;padding:20px}
+.modal-panel{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:10px;max-width:820px;width:100%;max-height:86vh;overflow:auto;padding:16px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+.modal-panel h3{margin:0 0 8px;font-size:15px}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+.badge.inst{color:var(--badge-body-fg);border-color:var(--badge-body-line)}
+.badge.upd{color:var(--badge-up-fg);border-color:var(--badge-up-line)}
+.badge.unk{color:var(--dim)}
+.badge.bad{color:var(--badge-nosmd-fg);border-color:var(--badge-nosmd-line)}
+.result-ok{color:var(--ok);font-weight:600}
+.result-bad{color:var(--bad);font-weight:600}
 </style></head><body>
 <header>
-  <h1>Skill 三层浏览 <span class="meta">只读</span></h1>
+  <h1>Skill 管理 <span class="meta">本地 · 127.0.0.1</span></h1>
   <input id="q" type="search" placeholder="按名称 / 描述 / 路径过滤…" autocomplete="off">
-  <button id="refresh" title="重新扫描">刷新</button>
+  <button id="refresh" title="重新扫描 / 刷新市场">刷新</button>
   <button class="tab on" data-tab="browse">浏览</button>
+  <button class="tab" data-tab="market">市场</button>
   <button class="tab" data-tab="audit">审计</button>
   <select id="theme" title="页面主题" aria-label="页面主题">
     <option value="auto">主题：自动</option>
@@ -794,6 +1211,7 @@ pre.wide{max-height:none}
     <div class="toolbar" id="listbar">
       <span class="stats" id="stats"></span>
       <select id="sort"><option value="name">按名称</option><option value="layer">按层级</option><option value="path">按路径</option></select>
+      <select id="marketView" class="hide"><option value="all-time">skills.sh 总榜</option><option value="hot">skills.sh 热门（hot）</option><option value="trending">skills.sh 趋势（trending）</option></select>
     </div>
     <div id="rows"></div>
   </section>
@@ -803,7 +1221,11 @@ pre.wide{max-height:none}
 <script>
 const STATIC = window.__STATIC__ === true;
 const EMBEDDED = window.__INVENTORY__ || null;
-const state = {data:null, scope:'all', group:null, q:'', sel:null, sort:'name', tab:'browse'};
+const state = {data:null, scope:'all', group:null, q:'', sel:null, sort:'name', tab:'browse',
+  market:{source:'skills.sh', view:'all-time', scope:'source', q:'', items:[], meta:null, loaded:false,
+          loading:false, error:null, selected:null, detail:null, updates:null, updatesLoading:false,
+          updatesError:null, status:null, statusLoading:false, statusError:null}};
+const WRITE_TOKEN = window.__SM_TOKEN__ || '';
 const $ = s => document.querySelector(s);
 const el = (t, cls, txt) => { const n = document.createElement(t); if (cls) n.className = cls; if (txt !== undefined && txt !== null) n.textContent = txt; return n; };
 const esc = s => String(s == null ? '' : s);
@@ -1042,8 +1464,526 @@ function renderAudit(){
   exec();
 }
 
+function fmtBytes(n){
+  n = Number(n||0);
+  if (n < 1024) return n + ' B';
+  if (n < 1024*1024) return (n/1024).toFixed(1) + ' KB';
+  return (n/1024/1024).toFixed(2) + ' MB';
+}
+function shortSha(v){ return v ? String(v).slice(0,10) : '—'; }
+function statusLabel(s){
+  return ({update_available:'有更新', up_to_date:'已最新', unknown_source:'来源未知', error:'错误', missing:'缺失'})[s] || s || '?';
+}
+function statusClass(s){
+  return s === 'update_available' ? 'warn' : s === 'up_to_date' ? 'ok' : s === 'error' || s === 'missing' ? 'bad' : '';
+}
+async function writeApi(path, body){
+  try {
+    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json','X-SkillManage-Token':WRITE_TOKEN}, body:JSON.stringify(body)});
+    let j;
+    try { j = await r.json(); } catch(e) { j = {ok:false, error:'HTTP ' + r.status + ' 非 JSON 响应'}; }
+    if (!r.ok && j.ok === undefined) j.ok = false;
+    if (!r.ok && !j.error) j.error = 'HTTP ' + r.status;
+    return {status:r.status, ok: r.ok && j.ok !== false, data:j};
+  } catch(e) {
+    return {status:0, ok:false, data:{ok:false, error:'网络错误：' + e.message}};
+  }
+}
+function showModal(title, contentNode, buttons){
+  const overlay = el('div', 'modal');
+  const panel = el('div', 'modal-panel');
+  panel.appendChild(el('h3', null, title));
+  panel.appendChild(contentNode);
+  const actions = el('div', 'modal-actions');
+  (buttons || []).forEach(b => actions.appendChild(b));
+  panel.appendChild(actions);
+  overlay.appendChild(panel);
+  document.body.appendChild(overlay);
+  return {overlay, close(){ try { overlay.remove(); } catch(e) {} }};
+}
+function showMessageModal(title, message){
+  const pre = el('pre', 'wide', message);
+  const close = el('button', 'primary', '关闭');
+  const m = showModal(title, pre, [close]);
+  close.onclick = () => m.close();
+}
+function showResultModal(title, res){
+  const ok = !!(res && res.ok);
+  const wrap = el('div');
+  wrap.appendChild(el('div', ok ? 'result-ok' : 'result-bad', ok ? '操作成功' : '操作失败（详见下方结果对象与回滚日志）'));
+  const text = JSON.stringify((res && res.data) || res, null, 1);
+  const pre = el('pre', 'wide', text.length > 24000 ? text.slice(0, 24000) + '\n…（已截断）' : text);
+  wrap.appendChild(pre);
+  const close = el('button', 'primary', '关闭');
+  const m = showModal(title, wrap, [close]);
+  close.onclick = () => m.close();
+}
+function formatPlan(plan){
+  const L = [];
+  L.push('动作：' + plan.action);
+  if (plan.action === 'install') {
+    L.push('名称：' + plan.name);
+    L.push('来源：' + plan.provider + ' / ' + plan.repo + ' / ' + plan.skill_id + '（repo 内路径 ' + plan.source_prefix + '）');
+    L.push('来源 URL：' + plan.source_url);
+    L.push('commit：' + plan.commit);
+    L.push('目标层级：' + plan.target.layer + (plan.target.category ? ' / ' + plan.target.category : '') + (plan.target.bot ? ' / ' + plan.target.bot : '') + (plan.target.project ? ' / ' + plan.target.project : ''));
+    L.push('写入路径：' + plan.target.path);
+    L.push('目标当前存在：' + (plan.exists ? '是' : '否') + '；覆盖已有：' + (plan.overwrite ? '是（先备份旧版本）' : '否'));
+    L.push('文件数：' + plan.file_count + '，总大小：' + fmtBytes(plan.total_size));
+    L.push('tree_hash：' + plan.tree_hash);
+    L.push('备份归档根：' + plan.archive_root + '/<timestamp>-' + plan.name + '/');
+    (plan.warnings || []).forEach(w => L.push('提示：' + w));
+    L.push('');
+    L.push('将写入的文件：');
+    (plan.files || []).slice(0, 200).forEach(f => L.push('  ' + f.path + '  (' + f.size + ' B, sha256 ' + String(f.sha256).slice(0,12) + '…)'));
+    if ((plan.files || []).length > 200) L.push('  … 其余 ' + (plan.files.length - 200) + ' 个文件');
+  } else if (plan.action === 'uninstall') {
+    L.push('名称：' + plan.name);
+    L.push('目标层级：' + plan.target.layer + (plan.target.category ? ' / ' + plan.target.category : '') + (plan.target.bot ? ' / ' + plan.target.bot : '') + (plan.target.project ? ' / ' + plan.target.project : ''));
+    L.push('将删除路径：' + plan.target.path);
+    L.push('文件数：' + plan.file_count + '，总大小：' + fmtBytes(plan.total_size));
+    L.push('删除前先备份到：' + plan.archive_root + '/<timestamp>-' + plan.name + '/backup/');
+    (plan.warnings || []).forEach(w => L.push('提示：' + w));
+    L.push('');
+    L.push('将备份并删除的文件：');
+    (plan.files || []).slice(0, 200).forEach(f => L.push('  ' + f.path + '  (' + f.size + ' B)'));
+    if ((plan.files || []).length > 200) L.push('  … 其余 ' + (plan.files.length - 200) + ' 个文件');
+  } else if (plan.action === 'update') {
+    L.push('共 ' + plan.items.length + ' 个已装条目；其中可更新 ' + plan.executable_keys.length + ' 个，其余跳过。');
+    plan.items.forEach(it => {
+      L.push('  - ' + it.name + ' [' + statusLabel(it.status) + '] ' + it.path);
+      if (it.installed_commit || it.latest_commit) L.push('      commit ' + shortSha(it.installed_commit) + ' → ' + shortSha(it.latest_commit));
+      if (it.local_modified) L.push('      注意：本机文件与安装时 hash 不一致（本地有改动），更新会覆盖，旧版本先备份');
+      if (it.changed) L.push('      变化：新增 ' + (it.changed.added||[]).length + '，修改 ' + (it.changed.modified||[]).length + '，删除 ' + (it.changed.removed||[]).length);
+      if (it.note) L.push('      说明：' + it.note);
+      if (it.error) L.push('      错误：' + it.error);
+    });
+    L.push('');
+    L.push('每个待更新 skill 会先备份到 ' + '~/orca-archives/skill-installs/<timestamp>-<name>/' + '，再覆盖并校验；单项失败自动回滚。');
+    (plan.warnings || []).forEach(w => L.push('提示：' + w));
+  }
+  L.push('');
+  L.push('plan_id：' + plan.plan_id);
+  return L.join('\n');
+}
+function showPlanModal(title, plan, execPath, execBody, afterDone){
+  const pre = el('pre', 'wide', formatPlan(plan));
+  pre.style.maxHeight = '56vh';
+  const cancel = el('button', null, '取消');
+  const ok = el('button', 'primary', '确认执行');
+  const m = showModal(title, pre, [cancel, ok]);
+  cancel.onclick = () => m.close();
+  ok.onclick = async () => {
+    ok.disabled = true; cancel.disabled = true; ok.textContent = '执行中…';
+    const res = await writeApi(execPath, execBody);
+    m.close();
+    showResultModal(title + ' · 结果', res);
+    if (afterDone) afterDone(res);
+  };
+}
+async function runPlan(title, planPayload, execPath, afterDone){
+  const r = await writeApi('/api/market/plan', planPayload);
+  if (!r.ok) {
+    showMessageModal(title + ' · 计划失败', (r.data && (r.data.error || JSON.stringify(r.data))) || ('HTTP ' + r.status));
+    return;
+  }
+  const plan = r.data;
+  const execBody = Object.assign({}, planPayload, {plan_id: plan.plan_id});
+  showPlanModal(title + ' · 确认计划', plan, execPath, execBody, afterDone);
+}
+async function refreshAfterWrite(){
+  try { state.data = await load(true); } catch(e) {}
+  if (state.market.scope === 'updates' || state.market.updates) { loadUpdates(false); }
+  loadMarket(false);
+}
+function mkNavLink(label, on, onclick, count){
+  const a = el('a', on ? 'on' : '');
+  a.appendChild(el('span', null, label));
+  if (count !== undefined && count !== null) a.appendChild(el('span', 'n', String(count)));
+  a.tabIndex = 0;
+  a.onclick = onclick;
+  a.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onclick(); } };
+  return a;
+}
+function setMarketSource(source){
+  const m = state.market;
+  if (m.source === source && m.scope === 'source') return;
+  m.source = source; m.scope = 'source'; m.items = []; m.meta = null; m.loaded = false;
+  m.error = null; m.selected = null; m.detail = null;
+  renderMarket();
+}
+function setMarketScope(scope){
+  const m = state.market;
+  m.scope = scope; m.selected = null; m.detail = null;
+  renderMarket();
+}
+async function loadMarket(force){
+  const m = state.market;
+  if (m.loading) return;
+  m.loading = true; m.error = null;
+  const q = new URLSearchParams({source:m.source, view:m.view, refresh: force ? '1' : '0', limit:'600'});
+  try {
+    const r = await fetch('/api/market?' + q.toString());
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    m.items = j.items || []; m.meta = j; m.loaded = true;
+  } catch(e) {
+    m.error = e.message; m.items = []; m.loaded = true;
+  } finally {
+    m.loading = false;
+    if (state.tab === 'market') renderMarket();
+  }
+}
+async function loadUpdates(force){
+  const m = state.market;
+  if (m.updatesLoading) return;
+  m.updatesLoading = true; m.updatesError = null;
+  if (state.tab === 'market') renderMarketList();
+  try {
+    const r = await fetch('/api/market/updates' + (force ? '?refresh=1' : ''));
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    m.updates = j;
+  } catch(e) {
+    m.updatesError = e.message;
+  } finally {
+    m.updatesLoading = false;
+    if (state.tab === 'market') renderMarket();
+  }
+}
+function ensureMarket(){
+  const m = state.market;
+  if (STATIC) return;
+  if (!m.status && !m.statusLoading && !m.statusError) {
+    m.statusLoading = true;
+    fetch('/api/market/status').then(r => r.json()).then(j => {
+      m.status = j; m.statusLoading = false; m.statusError = j.ok === false ? (j.error || 'status failed') : null;
+      if (state.tab === 'market') renderMarket();
+    }).catch(e => { m.statusError = e.message; m.statusLoading = false; if (state.tab === 'market') renderMarket(); });
+  }
+  if (m.scope === 'source' && !m.loaded && !m.loading && !m.error) { loadMarket(false); }
+  if (m.scope === 'updates' && m.updates === null && !m.updatesLoading && !m.updatesError) { loadUpdates(false); }
+}
+function renderMarketNav(){
+  const m = state.market, nav = $('#nav');
+  nav.innerHTML = '';
+  nav.appendChild(el('h2', null, '市场来源'));
+  nav.appendChild(mkNavLink('skills.sh 热门榜', m.scope === 'source' && m.source === 'skills.sh', () => setMarketSource('skills.sh'), m.source === 'skills.sh' && m.meta ? m.meta.total : ''));
+  nav.appendChild(mkNavLink('anthropics/skills', m.scope === 'source' && m.source === 'anthropics', () => setMarketSource('anthropics'), m.source === 'anthropics' && m.meta ? m.meta.total : ''));
+  nav.appendChild(el('h2', null, '已安装'));
+  nav.appendChild(mkNavLink('更新 / 卸载', m.scope === 'updates', () => setMarketScope('updates'), m.updates ? m.updates.items.length : items(state.data).length));
+  nav.appendChild(el('h2', null, '说明'));
+  const note = el('div', 'meta');
+  note.appendChild(document.createTextNode('两个来源内置。安装/更新/卸载需页面内确认，写请求带启动时随机 token 并做同源校验；所有路径经 realpath 白名单校验，写前备份到 ~/orca-archives/skill-installs/。'));
+  nav.appendChild(note);
+}
+function marketFiltered(){
+  const m = state.market;
+  const q = (m.q || '').trim().toLowerCase();
+  if (!q) return m.items || [];
+  return (m.items || []).filter(it => {
+    const hay = [it.name, it.skill_id, it.source, it.repo, it.description, it.path, it.provider].join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+}
+function selectMarketItem(item){
+  const m = state.market;
+  m.selected = item;
+  m.detail = {loading:true, id:item.id};
+  renderMarketList();
+  renderMarketDetail();
+  const params = new URLSearchParams({source:item.provider || m.source, name: item.skill_id || item.name, repo: item.repo || ''});
+  fetch('/api/market/detail?' + params.toString()).then(async r => {
+    let j; try { j = await r.json(); } catch(e) { j = {ok:false, error:'HTTP ' + r.status}; }
+    if (m.selected === item) { m.detail = {id:item.id, status:r.status, data:j}; renderMarketDetail(); }
+  }).catch(e => { if (m.selected === item) { m.detail = {id:item.id, status:0, data:{ok:false, error:e.message}}; renderMarketDetail(); } });
+}
+function renderMarketList(){
+  if (STATIC) return;
+  const m = state.market, rows = $('#rows');
+  rows.innerHTML = '';
+  if (m.scope === 'updates') {
+    const bar = el('div', 'toolbar');
+    const check = el('button', null, '检查更新');
+    check.disabled = m.updatesLoading;
+    const all = el('button', 'primary', '全部更新…');
+    all.disabled = m.updatesLoading || !m.updates || !m.updates.items || !m.updates.items.length;
+    const st = el('span', 'meta');
+    bar.appendChild(check); bar.appendChild(all); bar.appendChild(st);
+    rows.appendChild(bar);
+    check.onclick = () => loadUpdates(true);
+    all.onclick = () => runPlan('全部更新', {action:'update', all:true, refresh:true}, '/api/market/update', refreshAfterWrite);
+    if (m.updatesLoading && !m.updates) { st.textContent = '检查中…（会请求 GitHub 上游，可能几秒）'; return; }
+    if (m.updatesError) { rows.appendChild(el('div', 'empty', '检查更新失败：' + m.updatesError)); return; }
+    if (!m.updates) { st.textContent = '加载中…'; return; }
+    const sum = m.updates.summary || {};
+    st.textContent = '可更新 ' + (sum.update_available||0) + ' · 已最新 ' + (sum.up_to_date||0) + ' · 来源未知 ' + (sum.unknown_source||0) + ' · 错误 ' + (sum.error||0) + ' · 缺失 ' + (sum.missing||0) + (sum.local_modified ? ' · 本地有改动 ' + sum.local_modified : '') + ' · ' + (m.updates.generated_at || '');
+    if (!m.updates.items.length) { rows.appendChild(el('div', 'empty', '本机没有已安装的 Skill')); return; }
+    m.updates.items.forEach(it => {
+      const row = el('div', 'row' + (m.selected === it ? ' on' : ''));
+      row.tabIndex = 0;
+      const nm = el('div', 'nm');
+      nm.appendChild(document.createTextNode(it.name || '?'));
+      nm.appendChild(document.createTextNode(' '));
+      if (it.local_modified) nm.appendChild(el('span', 'badge upd', '本地有改动'));
+      row.appendChild(nm);
+      row.appendChild(el('div', null, layerName(it.layer || '') + (it.category ? ' / ' + it.category : '') + (it.bot ? ' / ' + it.bot : '') + (it.project ? ' / ' + it.project : '')));
+      const p = el('div', 'pth', it.path || '');
+      p.title = it.path || '';
+      row.appendChild(p);
+      const right = el('div');
+      right.appendChild(el('span', 'pill ' + statusClass(it.status), statusLabel(it.status)));
+      right.appendChild(el('div', 'meta', shortSha(it.installed_commit) + ' → ' + shortSha(it.latest_commit)));
+      row.appendChild(right);
+      const pick = () => { m.selected = it; renderMarketList(); renderMarketDetail(); };
+      row.onclick = pick;
+      row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+      rows.appendChild(row);
+    });
+    return;
+  }
+  const mv = $('#marketView');
+  if (mv) {
+    mv.classList.toggle('hide', m.source !== 'skills.sh');
+    if (m.source === 'skills.sh') mv.value = m.view;
+  }
+  const stats = $('#stats');
+  stats.textContent = '';
+  if (m.meta) {
+    stats.appendChild(el('b', null, String(m.meta.total)));
+    stats.appendChild(document.createTextNode(' 条 · 显示 ' + m.meta.shown + ' · ' + (m.meta.cached ? '缓存' : '新抓取') + (m.meta.fetched_at ? ' · ' + m.meta.fetched_at : '') + (m.meta.mode ? ' · ' + m.meta.mode : '')));
+    if (m.meta.warning) stats.appendChild(document.createTextNode(' · ' + m.meta.warning));
+  } else {
+    stats.appendChild(document.createTextNode(m.loading ? '加载中…' : ''));
+  }
+  if (m.loading && !m.items.length) { rows.appendChild(el('div', 'empty', '加载市场数据中…（skills.sh 会解析首页内嵌数据，anthropics 会请求 GitHub API）')); return; }
+  if (m.error) { rows.appendChild(el('div', 'empty', '加载失败：' + m.error)); return; }
+  const list = marketFiltered();
+  if (!list.length) { rows.appendChild(el('div', 'empty', '没有匹配的市场条目')); return; }
+  list.forEach(it => {
+    const row = el('div', 'row mk' + (m.selected === it ? ' on' : ''));
+    row.tabIndex = 0;
+    const nm = el('div', 'nm');
+    nm.appendChild(document.createTextNode(it.name));
+    nm.appendChild(document.createTextNode(' '));
+    if (it.is_official) nm.appendChild(el('span', 'badge exc', '官方'));
+    if (it.is_installed) nm.appendChild(el('span', 'badge inst', '已安装'));
+    row.appendChild(nm);
+    const src = el('div', null, it.repo || it.source || '');
+    src.title = it.repo || it.source || '';
+    row.appendChild(src);
+    const heat = el('div', null, it.provider === 'skills.sh' ? ('⬇ ' + Number(it.installs||0).toLocaleString()) : (it.stars ? ('★ ' + Number(it.stars).toLocaleString()) : '—'));
+    if (it.provider === 'skills.sh' && it.weekly_installs_latest) heat.title = '最近一周 ' + it.weekly_installs_latest;
+    row.appendChild(heat);
+    const desc = el('div', 'meta', it.description || it.path || it.install_cmd || '');
+    desc.style.overflow = 'hidden'; desc.style.textOverflow = 'ellipsis'; desc.style.whiteSpace = 'nowrap';
+    desc.title = it.description || it.path || '';
+    row.appendChild(desc);
+    const inst = el('div', 'meta');
+    if (it.installed && it.installed.length) {
+      inst.textContent = it.installed.map(x => x.layer + (x.category ? '/' + x.category : x.bot ? '/' + x.bot : x.project ? '/' + x.project : '')).join('，');
+      inst.title = it.installed.map(x => x.path).join('\n');
+    } else {
+      inst.textContent = '未安装';
+    }
+    row.appendChild(inst);
+    const pick = () => selectMarketItem(it);
+    row.onclick = pick;
+    row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    rows.appendChild(row);
+  });
+}
+function updateLayerFields(){
+  const layer = ($('#mkLayer') || {}).value || 'public';
+  const set = (id, show) => { const n = $(id); if (n) n.classList.toggle('hide', !show); };
+  set('#mkRowCategory', layer === 'public');
+  set('#mkRowBot', layer === 'bot');
+  set('#mkRowProject', layer === 'project');
+}
+function renderMarketDetail(){
+  if (STATIC) return;
+  const m = state.market, box = $('#detail');
+  box.innerHTML = '';
+  const item = m.selected;
+  if (!item) { box.appendChild(el('div', 'empty', m.scope === 'updates' ? '左侧选择一个已安装的 Skill 查看更新/卸载。' : '左侧选择一个市场条目查看详情、预览 SKILL.md 并安装。')); return; }
+  if (m.scope === 'updates') {
+    const h = el('h3');
+    h.appendChild(document.createTextNode((item.name || '?') + ' '));
+    h.appendChild(el('span', 'pill ' + statusClass(item.status), statusLabel(item.status)));
+    box.appendChild(h);
+    const dl = el('dl');
+    detailPair(dl, '路径', item.path || '');
+    detailPair(dl, '层级', layerName(item.layer || '') + (item.category ? ' / ' + item.category : '') + (item.bot ? ' / ' + item.bot : '') + (item.project ? ' / ' + item.project : ''));
+    const src = item.source || {};
+    detailPair(dl, '来源', src.provider ? (src.provider + ' / ' + (src.repo || '') + ' / ' + (src.skill_id || '')) : '来源未知（无市场安装记录）');
+    if (item.installed_commit || item.latest_commit) detailPair(dl, 'commit', shortSha(item.installed_commit) + ' → ' + shortSha(item.latest_commit));
+    if (item.changed) detailPair(dl, '变化', '新增 ' + (item.changed.added||[]).length + '，修改 ' + (item.changed.modified||[]).length + '，删除 ' + (item.changed.removed||[]).length);
+    if (item.local_modified) detailPair(dl, '本地改动', '本机文件与安装记录 hash 不一致（更新前会备份旧版本）');
+    if (item.note) detailPair(dl, '说明', item.note);
+    if (item.error) detailPair(dl, '错误', item.error);
+    if (item.warning) detailPair(dl, '上游提示', item.warning);
+    box.appendChild(dl);
+    const bar = el('div', 'toolbar');
+    if (item.status === 'update_available') {
+      const up = el('button', 'primary', '更新此 Skill…（先备份）');
+      up.disabled = !WRITE_TOKEN;
+      up.onclick = () => runPlan('更新 ' + item.name, {action:'update', keys:[item.key], refresh:true}, '/api/market/update', refreshAfterWrite);
+      bar.appendChild(up);
+    }
+    if (item.uninstallable !== false && item.layer && item.key) {
+      const del = el('button', 'danger', '卸载此 Skill…（先备份）');
+      del.disabled = !WRITE_TOKEN;
+      del.onclick = () => runPlan('卸载 ' + item.name, {action:'uninstall', key:item.key}, '/api/market/uninstall', refreshAfterWrite);
+      bar.appendChild(del);
+    }
+    if (!WRITE_TOKEN) bar.appendChild(el('span', 'meta', '当前页面没有写 token（静态快照或非服务页面），写操作已禁用'));
+    box.appendChild(bar);
+    const pre = el('pre', null, '读取本机 SKILL.md…');
+    box.appendChild(pre);
+    fetch('/api/skill?path=' + encodeURIComponent(item.path) + '&lines=200').then(r => r.json()).then(j => {
+      pre.textContent = j.error ? ('[无法读取] ' + j.error) : (j.content || '（空）');
+    }).catch(e => { pre.textContent = '读取失败：' + e.message; });
+    return;
+  }
+  const h = el('h3');
+  h.appendChild(document.createTextNode((item.name || '?') + ' '));
+  if (item.is_official) h.appendChild(el('span', 'badge exc', '官方'));
+  if (item.is_installed) h.appendChild(el('span', 'badge inst', '已安装'));
+  box.appendChild(h);
+  const dl = el('dl');
+  detailPair(dl, '来源', item.provider + ' / ' + (item.repo || item.source || ''));
+  detailPair(dl, 'skill_id', item.skill_id || item.name);
+  if (item.path) detailPair(dl, 'repo 路径', item.path);
+  if (item.provider === 'skills.sh') {
+    detailPair(dl, '安装次数', Number(item.installs || 0).toLocaleString() + '（最近一周 ' + Number(item.weekly_installs_latest || 0).toLocaleString() + '）');
+    detailPair(dl, '官方 CLI', item.install_cmd || ('npx skills add ' + (item.repo || '')));
+  } else {
+    if (item.stars) detailPair(dl, '仓库星数', Number(item.stars).toLocaleString());
+    detailPair(dl, '官方 CLI', item.install_cmd || '');
+  }
+  detailPair(dl, '链接', item.url || '');
+  if (item.is_installed) detailPair(dl, '已安装于', item.installed.map(x => x.path).join('\n'));
+  if (item.description) detailPair(dl, 'description', item.description);
+  box.appendChild(dl);
+
+  const det = m.detail;
+  if (det && det.id === item.id) {
+    if (det.loading) {
+      box.appendChild(el('div', 'empty', '读取 SKILL.md 预览…'));
+    } else if (!det.data || det.data.ok === false) {
+      box.appendChild(el('div', 'empty', '预览读取失败：' + ((det.data && det.data.error) || ('HTTP ' + det.status))));
+    } else {
+      const d = det.data;
+      const ddl = el('dl');
+      detailPair(ddl, '预览来源', d.local ? ('本机副本 ' + (d.path || '')) : ((d.provider || '') + ' @ ' + (d.commit || '?')));
+      if (d.source_prefix) detailPair(ddl, 'repo 路径', d.source_prefix);
+      if (d.file_count) detailPair(ddl, '文件数 / 大小', d.file_count + ' 个 / ' + fmtBytes(d.total_size));
+      if (d.note) detailPair(ddl, '说明', d.note);
+      box.appendChild(ddl);
+      const content = String(d.content || '');
+      const shown = content.length > 20000 ? content.slice(0, 20000) + '\n…（仅预览前 20000 字符）' : content;
+      const pre = el('pre', null, shown || '（空）');
+      box.appendChild(pre);
+    }
+  }
+
+  const form = el('div', 'mk-form');
+  form.appendChild(el('div', 'meta', '安装到本机（先看计划，再确认执行）'));
+  const status = m.status || {};
+  const row = (id, label, node) => {
+    const r = el('div', 'mk-field hide'); r.id = id;
+    r.appendChild(el('label', null, label));
+    r.appendChild(node);
+    form.appendChild(r);
+    return r;
+  };
+  const layerSel = el('select'); layerSel.id = 'mkLayer';
+  ['public', 'bot', 'project'].forEach(v => {
+    const o = el('option', null, v === 'public' ? '公共池分类（external/general/scenario/learned）' : v === 'bot' ? 'Bot 私有（~/.orca/bots/<bot>/skills/）' : '项目（<project>/.agents/skills/）');
+    o.value = v; layerSel.appendChild(o);
+  });
+  const layRow = el('div', 'mk-field'); layRow.appendChild(el('label', null, '目标层级')); layRow.appendChild(layerSel); form.appendChild(layRow);
+  const catSel = el('select'); catSel.id = 'mkCategory';
+  ['external','general','scenario','learned'].forEach(c => { const o = el('option', null, c); o.value = c; catSel.appendChild(o); });
+  row('mkRowCategory', '公共池分类', catSel);
+  const botSel = el('select'); botSel.id = 'mkBot';
+  const bots = (status.bots || []);
+  if (!bots.length) { const o = el('option', null, '（没有可用 Bot 目录）'); o.value = ''; botSel.appendChild(o); }
+  bots.forEach(b => { const o = el('option', null, b); o.value = b; botSel.appendChild(o); });
+  row('mkRowBot', 'Bot', botSel);
+  const projInput = el('input'); projInput.type = 'text'; projInput.id = 'mkProject'; projInput.placeholder = '项目根绝对路径，如 /Users/you/work/proj';
+  projInput.setAttribute('list', 'mkProjectList');
+  const dlProjects = el('datalist'); dlProjects.id = 'mkProjectList';
+  (status.projects || []).forEach(p => { const o = el('option'); o.value = p; dlProjects.appendChild(o); });
+  const projWrap = el('div'); projWrap.appendChild(projInput); projWrap.appendChild(dlProjects);
+  row('mkRowProject', '项目根', projWrap);
+  const owRow = el('div', 'mk-field');
+  owRow.appendChild(el('label', null, '覆盖已有'));
+  const owWrap = el('div');
+  const ow = el('input'); ow.type = 'checkbox'; ow.id = 'mkOverwrite';
+  owWrap.appendChild(ow);
+  owWrap.appendChild(document.createTextNode(' 目标已存在同名 skill 时允许覆盖（后端会先备份旧版本）'));
+  owRow.appendChild(owWrap); form.appendChild(owRow);
+  const bar = el('div', 'toolbar');
+  const installBtn = el('button', 'primary', '查看计划并安装…');
+  installBtn.disabled = !WRITE_TOKEN;
+  bar.appendChild(installBtn);
+  if (!WRITE_TOKEN) bar.appendChild(el('span', 'meta', '当前页面没有写 token，安装已禁用'));
+  if (item.is_installed) bar.appendChild(el('span', 'meta', '同名 skill 已安装；默认会因命名冲突拒绝，需勾选覆盖或换目标层级'));
+  form.appendChild(bar);
+  box.appendChild(form);
+  layerSel.onchange = updateLayerFields;
+  updateLayerFields();
+  installBtn.onclick = () => {
+    const layer = layerSel.value;
+    const target = {layer};
+    if (layer === 'public') target.category = catSel.value;
+    if (layer === 'bot') target.bot = botSel.value;
+    if (layer === 'project') target.project = projInput.value.trim();
+    const payload = {
+      action: 'install',
+      provider: item.provider,
+      repo: item.repo || '',
+      skill_id: item.skill_id || item.name,
+      name: item.skill_id || item.name,
+      overwrite: ow.checked,
+      target,
+    };
+    runPlan('安装 ' + (item.skill_id || item.name), payload, '/api/market/install', refreshAfterWrite);
+  };
+}
+function renderMarket(){
+  const m = state.market, nav = $('#nav'), rows = $('#rows'), box = $('#detail'), bar = $('#listbar');
+  $('#stamp').textContent = '生成于 ' + ((state.data && state.data.generated_at) || '?');
+  if (STATIC) {
+    nav.innerHTML = ''; rows.innerHTML = ''; box.innerHTML = ''; bar.classList.add('hide');
+    rows.appendChild(el('div', 'empty', '静态快照不包含市场数据与写操作（安装/更新/卸载）。请打开 skillManage App 或本地服务使用市场页签。'));
+    return;
+  }
+  renderMarketNav();
+  if (m.scope === 'updates') {
+    bar.classList.add('hide');
+  } else {
+    bar.classList.remove('hide');
+    $('#sort').classList.add('hide');
+    if (m.source === 'skills.sh') { $('#marketView').classList.remove('hide'); $('#marketView').value = m.view; }
+    else { $('#marketView').classList.add('hide'); }
+    if (m.meta) {
+      const stats = $('#stats'); stats.textContent = '';
+      stats.appendChild(el('b', null, String(m.meta.total)));
+      stats.appendChild(document.createTextNode(' 条 · 显示 ' + m.meta.shown + ' · ' + (m.meta.cached ? '缓存' : '新抓取') + (m.meta.fetched_at ? ' · ' + m.meta.fetched_at : '') + (m.meta.warning ? ' · ' + m.meta.warning : '')));
+    }
+  }
+  renderMarketList();
+  renderMarketDetail();
+  ensureMarket();
+}
+
 function render(){
   $('#stamp').textContent = '生成于 ' + (state.data.generated_at || '?');
+  if (state.tab === 'market') { renderMarket(); return; }
+  $('#sort').classList.remove('hide');
+  $('#marketView').classList.add('hide');
   renderNav();
   const isAudit = state.tab === 'audit';
   const showBar = !isAudit && state.scope !== 'clients' && state.scope !== 'anomalies';
@@ -1080,18 +2020,48 @@ function render(){
   }
   const sortSel = $('#sort');
   sortSel.onchange = () => { state.sort = sortSel.value; renderList(); };
-  $('#q').oninput = e => { state.q = e.target.value; renderList(); };
+  const marketViewSel = $('#marketView');
+  marketViewSel.onchange = () => {
+    const m = state.market;
+    m.view = marketViewSel.value; m.loaded = false; m.items = []; m.meta = null; m.error = null;
+    m.selected = null; m.detail = null;
+    loadMarket(false);
+  };
+  const qInput = $('#q');
+  qInput.oninput = e => {
+    if (state.tab === 'market') { state.market.q = e.target.value; renderMarketList(); }
+    else { state.q = e.target.value; renderList(); }
+  };
   document.querySelectorAll('button.tab').forEach(b => {
     b.onclick = () => {
       document.querySelectorAll('button.tab').forEach(x => x.classList.remove('on'));
       b.classList.add('on');
       state.tab = b.dataset.tab;
+      if (state.tab === 'market') {
+        qInput.value = state.market.q || '';
+        qInput.placeholder = '过滤市场条目（名称 / 描述 / repo）…';
+      } else {
+        qInput.value = state.q || '';
+        qInput.placeholder = '按名称 / 描述 / 路径过滤…';
+      }
       render();
     };
   });
   $('#refresh').onclick = async () => {
     const btn = $('#refresh');
-    btn.disabled = true; btn.textContent = '扫描中…';
+    btn.disabled = true;
+    if (state.tab === 'market') {
+      btn.textContent = '刷新市场…';
+      try {
+        if (state.market.scope === 'updates') { await loadUpdates(true); }
+        else { state.market.loaded = false; await loadMarket(true); }
+        render();
+      } catch (e) {
+        $('#stamp').textContent = '刷新失败：' + e.message;
+      } finally { btn.disabled = false; btn.textContent = '刷新'; }
+      return;
+    }
+    btn.textContent = '扫描中…';
     try {
       state.data = await load(true);
       render();
@@ -1106,8 +2076,8 @@ function render(){
 """
 
 
-def render_page() -> str:
-    return PAGE
+def render_page(token: str) -> str:
+    return PAGE.replace('"__SM_TOKEN__"', json.dumps(token), 1)
 
 
 def render_export(data: dict) -> str:
@@ -1116,14 +2086,15 @@ def render_export(data: dict) -> str:
         "<script>window.__STATIC__ = true;</script>\n"
         "<script>window.__INVENTORY__ = " + payload + ";</script>\n"
     )
-    return PAGE.replace("<script>\nconst STATIC", inject + "<script>\nconst STATIC", 1)
+    page = PAGE.replace('"__SM_TOKEN__"', '""', 1)
+    return page.replace("<script>\nconst STATIC", inject + "<script>\nconst STATIC", 1)
 
 
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Read-only local Skill browser (three layers).")
+    parser = argparse.ArgumentParser(description="Local Skill browser + market (three layers, token-protected writes).")
     parser.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765)")
     parser.add_argument("--export", metavar="PATH", help="write a static snapshot and exit")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="open a browser after start")
@@ -1152,16 +2123,19 @@ def main(argv: list[str]) -> int:
         return 0
 
     data = inventory(force=True)
+    token = secrets.token_urlsafe(32)
     try:
-        server = Server(("127.0.0.1", args.port), Handler)
+        server = Server(("127.0.0.1", args.port), Handler, token)
     except OSError as exc:
         print(f"cannot bind 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
         print("try another port, for example --port 8799", file=sys.stderr)
         return 2
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print("skill-browser (read-only, 127.0.0.1 only)")
+    print("skill-browser (127.0.0.1 only; reads GET/HEAD, market writes POST + per-process token)")
     print(f"  url        {url}")
     print(f"  pool       {data['pool_root']}")
+    print(f"  market     index={market.INDEX_FILE} archive={market.ARCHIVE_ROOT}")
+    print("  write token generated for this process and injected into the page; not printed")
     print(
         "  inventory  public={} toplevel={} bot={} project={} clients={} anomalies={} scan={}ms".format(
             len(data["layers"]["public"]),

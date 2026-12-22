@@ -1,7 +1,19 @@
 # skillManage.app
 
-一个极小的原生 macOS 外壳，把 `../skill-browser.py`（只读的 Skill 三层浏览器）包成可双击的 App。
+一个极小的原生 macOS 外壳，把 `../skill-browser.py`（Skill 三层浏览 + 市场）包成可双击的 App。
 不引入第三方依赖，不用 Xcode 工程，一条 `swiftc` 命令出包。
+
+## 市场页签（浏览 / 安装 / 更新 / 卸载）
+
+页面顶部除「浏览」「审计」外新增「市场」页签，内置 `skills.sh`（解析页面内嵌 `initialSkills`，约 568 条）与
+`anthropics/skills`（GitHub API tree + raw，19 个 `skills/<name>`）两个来源：
+
+- 浏览：热门榜/趋势视图、搜索过滤、来源/安装次数/官方标记/是否已安装、SKILL.md 预览。
+- 安装：选公共池分类 / Bot 私有 / 项目根，先展示计划（目标路径、文件清单/大小、来源 URL/commit），确认后执行；同名冲突默认拒绝，覆盖先备份；每个文件校验 git blob sha，`SKILL.md` front matter `name` 必须等于目录名。
+- 更新：来源元数据集中在 `~/.agents/skill-market/index.json`，对比上游 commit 与文件 blob sha，显示有更新/已最新/来源未知/本地有改动；更新先备份→替换→校验，失败自动回滚；支持全部更新（先列计划确认）。
+- 卸载：先看路径与文件清单，确认后先备份到 `~/orca-archives/skill-installs/<timestamp>-<name>/backup/` 再删除；只允许公共池分类目录 / Bot skills / 项目 `.agents/skills` 下的一层 skill 目录，realpath 校验，拒绝软链与 `..`/根目录。
+- 写安全：服务仍只监听 `127.0.0.1`；每次启动生成随机 token 注入页面，写端点必须带 `X-SkillManage-Token` 并通过 Host/Origin/Referer 同源检查，否则 403；出站网络只允许固定主机白名单（skills.sh、api.github.com、raw.githubusercontent.com、github.com archive 等）；写入先落同父临时目录再原子 rename，归档目录含 `manifest.json`（来源、commit、文件 sha256、旧版本备份、日志与状态）。
+- `--export` 静态快照与无 token 页面禁用市场写按钮；App 外壳 `main.swift` 本身不需要改动，写操作由页面 + 本地 `skill_market.py` 完成。
 
 - 窗口标题：`Skill 管理`，默认 1280×860，可缩放
 - 菜单：`视图 → 刷新页面 ⌘R`、`视图 → 重新扫描 ⇧⌘R`、`视图 → 显示日志 ⌘L`
@@ -91,7 +103,8 @@ App 自己不监听任何端口，只访问 `127.0.0.1`；`Info.plist` 里没有
 - 未做 Apple 公证，只有 ad-hoc 签名。本机自用没问题；换机器分发时首次打开可能需要
   右键 → 打开，或在“系统设置 → 隐私与安全性”里允许一次。**不要**关闭 Gatekeeper。
 - 只针对本用户的目录结构（`~/.agents`、`~/.orca` 等）设计，不是通用安装包。
-- 页面是只读工具；App 额外提供的能力只有刷新/重载视图和打开日志。
+- 浏览/审计只读；市场页签的安装/更新/卸载是确认式写操作（先列计划、页面内确认、写前备份）。App 额外提供的能力还有刷新/重载视图和打开日志。
+- 市场依赖 GitHub 公开 API（无 token 时 60 次/小时）与 skills.sh 页面内嵌数据，其官方 API 需要 Vercel OIDC token，本机不可用；未装 `npx` 不影响使用（不调用 `npx skills`）。
 - 端口冲突时换端口的探测和 python 真正 bind 之间有一个极短竞态（毫秒级），
   真出现会走“15 秒没起来 + 日志”的失败弹窗，不会白屏。
 
