@@ -7,7 +7,7 @@ hypotheses: [H1, H2]
 scope:
   environment: "example-test-environment"
   workspace: "path:<project-workspace>"
-  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
   time_window:
     start: "2026-01-01T10:00:00+07:00"
     end: "2026-01-01T10:15:00+07:00"
@@ -16,7 +16,7 @@ scope:
   prohibited: [write_database, restart_service, export_sensitive_data]
   query_budget: "Bounded aggregate queries and small samples; validate filters first."
 input_evidence: [EP-001]
-deliverable: "Evidence Packet plus raw verifiable output under evidence/S02/."
+deliverable: "Evidence Packet plus raw verifiable output under slices/S02/evidence/."
 checkpoints:
   - "Report immediately if a key hypothesis is contradicted, scope changes, or a permission or safety block appears."
   - "Stop at the agreed slice boundary and send worker_done once with the final Evidence Packet."

@@ -6,6 +6,11 @@ and static fixtures: nested mappings, sequences, inline simple lists, and
 scalars. It is deliberately not a general YAML parser and performs no I/O
 outside the explicitly supplied paths. It never invokes Orca, the network, a
 database, or any real environment.
+
+`investigation_id` remains the protocol's task logical identifier for
+compatibility with existing Evidence Packets. `scope.task_root` is the
+canonical directory field; legacy `scope.evidence_root` is accepted as an
+alias during migration.
 """
 from __future__ import annotations
 
@@ -365,13 +370,66 @@ def _check_time_window(value: Any, where: str, errors: list[str]) -> None:
         errors.append(f"{where}: start must be before end")
 
 
-def _check_evidence_root(root: Any, where: str, errors: list[str]) -> None:
+def _is_safe_task_segment(segment: Any) -> bool:
+    return (
+        isinstance(segment, str)
+        and bool(segment)
+        and segment not in {".", ".."}
+        and segment.strip() == segment
+    )
+
+
+def _check_task_root(root: Any, where: str, errors: list[str]) -> None:
     if not _is_nonempty_string(root) or not root.startswith("/"):
-        errors.append(f"{where}: evidence_root must be an absolute shared directory")
+        errors.append(f"{where}: task_root must be an absolute task directory")
+        return
+    if root != root.strip():
+        errors.append(f"{where}: task_root must not have leading or trailing whitespace")
+        return
+    if "\\" in root:
+        errors.append(f"{where}: task_root must use POSIX path separators")
         return
     parts = Path(root).parts
-    if ".." in parts or ".agents" in parts and "skills" in parts:
-        errors.append(f"{where}: evidence_root must not contain '..' or live under a public skills directory")
+    if ".." in parts:
+        errors.append(f"{where}: task_root must not contain '..'")
+        return
+    if len(parts) >= 2 and parts[-2] == "task":
+        errors.append(
+            f"{where}: legacy task/<task> is historical/temporary; "
+            "use tasks/<project>/<task> (or tasks/_stable/<task>)"
+        )
+        return
+    if len(parts) >= 2 and parts[-2] == "tasks":
+        errors.append(
+            f"{where}: task_root must include both project and task; "
+            "use tasks/<project>/<task> (or tasks/_stable/<task>)"
+        )
+        return
+    if len(parts) < 4 or parts[-3] != "tasks":
+        errors.append(
+            f"{where}: task_root must end with tasks/<project>/<task> "
+            "(use _stable as project when there is no project)"
+        )
+        return
+    task_index = len(parts) - 3
+    if any(part.lower() == "skills" for part in parts[:task_index]):
+        errors.append(f"{where}: task_root must not live under a public or private skills directory")
+        return
+    project, task = parts[-2], parts[-1]
+    if not _is_safe_task_segment(project) or not _is_safe_task_segment(task):
+        errors.append(f"{where}: task_root project and task segments must be non-empty path segments")
+
+
+def _check_scope_task_root(scope: dict[str, Any], where: str, errors: list[str]) -> None:
+    keys = [key for key in ("task_root", "evidence_root") if key in scope]
+    if not keys:
+        errors.append(f"{where}: missing required key 'task_root'")
+        return
+    for key in keys:
+        label = f"{where}.{key}" + (" (legacy alias of task_root)" if key == "evidence_root" else "")
+        _check_task_root(scope[key], label, errors)
+    if "task_root" in scope and "evidence_root" in scope and scope["task_root"] != scope["evidence_root"]:
+        errors.append(f"{where}: task_root and legacy evidence_root must not disagree")
 
 
 def _check_evidence_path(value: Any, slice_id: Any, where: str, errors: list[str]) -> None:
@@ -379,14 +437,20 @@ def _check_evidence_path(value: Any, slice_id: Any, where: str, errors: list[str
         errors.append(f"{where}: path must be a non-empty relative path")
         return
     if value.startswith("/") or "\\" in value or ".." in Path(value).parts:
-        errors.append(f"{where}: path must be relative and must not escape the investigation root")
+        errors.append(f"{where}: path must be relative and must not escape the task root")
         return
     if not isinstance(slice_id, str) or not SLICE_ID.fullmatch(slice_id):
         errors.append(f"{where}: expected a valid slice_id before checking the evidence path")
         return
-    prefix = f"evidence/{slice_id}/"
-    if not value.startswith(prefix) or len(value) <= len(prefix):
-        errors.append(f"{where}: path must live under {prefix}")
+    recommended = f"slices/{slice_id}/evidence/"
+    legacy = f"evidence/{slice_id}/"
+    for prefix in (recommended, legacy):
+        if value.startswith(prefix) and len(value) > len(prefix):
+            return
+    errors.append(
+        f"{where}: path must name a file under {recommended} "
+        f"(or legacy {legacy}) for slice {slice_id}"
+    )
 
 
 def _check_iso_timestamp(value: Any, where: str, errors: list[str], allow_null: bool = False) -> None:
@@ -465,11 +529,11 @@ def validate_evidence_packet(document: Any) -> list[str]:
             errors.append("packet.task.follow_up_receipt: must be null or a non-empty receipt string")
 
     scope = document["scope"]
-    scope_required = {"environment", "evidence_root", "time_window", "filters", "exclusions", "sampling"}
+    scope_required = {"environment", "time_window", "filters", "exclusions", "sampling"}
     if _required_mapping(scope, "packet.scope", scope_required, errors):
         if not _is_nonempty_string(scope["environment"]):
             errors.append("packet.scope.environment: must be a non-empty string")
-        _check_evidence_root(scope["evidence_root"], "packet.scope.evidence_root", errors)
+        _check_scope_task_root(scope, "packet.scope", errors)
         _check_time_window(scope["time_window"], "packet.scope.time_window", errors)
         for key in ("filters", "exclusions"):
             if not isinstance(scope[key], list) or not all(_is_nonempty_string(item) for item in scope[key]):
@@ -608,7 +672,6 @@ def validate_worker_spec(document: Any) -> list[str]:
     scope_required = {
         "environment",
         "workspace",
-        "evidence_root",
         "time_window",
         "allowed",
         "prohibited",
@@ -618,7 +681,7 @@ def validate_worker_spec(document: Any) -> list[str]:
         for key in ("environment", "workspace", "query_budget"):
             if not _is_nonempty_string(scope[key]):
                 errors.append(f"spec.scope.{key}: must be a non-empty string")
-        _check_evidence_root(scope["evidence_root"], "spec.scope.evidence_root", errors)
+        _check_scope_task_root(scope, "spec.scope", errors)
         _check_time_window(scope["time_window"], "spec.scope.time_window", errors)
         for key in ("allowed", "prohibited"):
             if not isinstance(scope[key], list) or not all(_is_nonempty_string(item) for item in scope[key]):
@@ -688,12 +751,12 @@ def validate_investigation_state(document: Any) -> list[str]:
         errors.append("state.acceptance: must be a non-empty list of strings")
 
     scope = document["scope"]
-    scope_required = {"environment", "workspace", "evidence_root", "permissions", "out_of_scope"}
+    scope_required = {"environment", "workspace", "permissions", "out_of_scope"}
     if _required_mapping(scope, "state.scope", scope_required, errors):
         for key in ("environment", "workspace"):
             if not _is_nonempty_string(scope[key]):
                 errors.append(f"state.scope.{key}: must be a non-empty string")
-        _check_evidence_root(scope["evidence_root"], "state.scope.evidence_root", errors)
+        _check_scope_task_root(scope, "state.scope", errors)
         if scope["permissions"] not in PERMISSIONS:
             errors.append(f"state.scope.permissions: must be one of {sorted(PERMISSIONS)}")
         if not isinstance(scope["out_of_scope"], list) or not all(
@@ -825,7 +888,7 @@ def validate_investigation_state(document: Any) -> list[str]:
             _check_id_list(worker["packet_refs"], f"{where}.packet_refs", errors)
             if isinstance(worker["receipt_ref"], str):
                 if worker["receipt_ref"].startswith("/") or ".." in Path(worker["receipt_ref"]).parts:
-                    errors.append(f"{where}.receipt_ref: must be relative and stay inside the investigation root")
+                    errors.append(f"{where}.receipt_ref: must be relative and stay inside the task root")
 
     next_action = document["next_action"]
     if _required_mapping(next_action, "state.next_action", {"type", "reason"}, errors):

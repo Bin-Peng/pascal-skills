@@ -11,7 +11,7 @@ task:
 question: "Does the retry spike precede the candidate change, contradicting H1?"
 scope:
   environment: "example-test-environment"
-  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
   time_window:
     start: "2026-01-01T09:55:00+07:00"
     end: "2026-01-01T10:05:00+07:00"
@@ -23,7 +23,7 @@ evidence:
   - id: E1
     type: query
     source: "example read-only retry-count query (synthetic fixture)"
-    path: "evidence/S03/retry-counts-by-minute.md"
+    path: "slices/S03/evidence/retry-counts-by-minute.md"
     status: collected
     sample_size: 10
     collected_at: "2026-01-01T10:06:00+07:00"
