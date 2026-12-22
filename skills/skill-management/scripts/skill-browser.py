@@ -678,48 +678,89 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Skill 三层浏览（只读）</title>
+<script>
+(function(){try{var m=localStorage.getItem('skill-browser-theme');if(m==='light'||m==='dark')document.documentElement.dataset.theme=m;}catch(e){}})();
+</script>
 <style>
-:root{--bg:#14171c;--panel:#1b1f26;--line:#2b313b;--fg:#e6e9ee;--dim:#98a2b3;--acc:#5aa9e6;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+:root{
+  color-scheme:dark;
+  --bg:#14171c;--panel:#1b1f26;--line:#2b313b;--fg:#e6e9ee;--dim:#98a2b3;--acc:#5aa9e6;--ok:#3fb950;--warn:#d29922;--bad:#f85149;
+  --field-bg:#0f1216;--btn-bg:#232a33;--nav-bg:#171b21;--hover-bg:#222833;--row-hover:#1e242c;--row-line:#21262e;--sel-bg:#243040;--sel-fg:#fff;--tab-on-fg:#fff;--anom-bg:#1a1f26;
+  --badge-body-fg:#7ee787;--badge-body-line:#2b5a33;
+  --badge-link-fg:#79c0ff;--badge-link-line:#264b6b;
+  --badge-up-fg:#d29922;--badge-up-line:#5c4615;
+  --badge-exc-fg:#c297ff;--badge-exc-line:#4b3a6b;
+  --badge-dup-fg:#ffa657;--badge-dup-line:#6b3d16;
+  --badge-nosmd-fg:#f85149;--badge-nosmd-line:#6b2622;
+  --pill-ok-line:#2b5a33;--pill-bad-line:#6b2622;--pill-warn-line:#5c4615;
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    color-scheme:light;
+    --bg:#f6f7f9;--panel:#ffffff;--line:#d5dae1;--fg:#1f2328;--dim:#5c6673;--acc:#0969da;--ok:#1a7f37;--warn:#9a6700;--bad:#cf222e;
+    --field-bg:#ffffff;--btn-bg:#f3f4f6;--nav-bg:#fbfbfc;--hover-bg:#eef1f5;--row-hover:#f1f4f8;--row-line:#e6e9ee;--sel-bg:#dbeafe;--sel-fg:#0b3d91;--tab-on-fg:#0969da;--anom-bg:#f1f4f8;
+    --badge-body-fg:#1a7f37;--badge-body-line:#94d3a2;
+    --badge-link-fg:#0969da;--badge-link-line:#9ac7f5;
+    --badge-up-fg:#9a6700;--badge-up-line:#e0c060;
+    --badge-exc-fg:#6639ba;--badge-exc-line:#c9b3ec;
+    --badge-dup-fg:#bc4c00;--badge-dup-line:#f0b37e;
+    --badge-nosmd-fg:#cf222e;--badge-nosmd-line:#f0a8a8;
+    --pill-ok-line:#94d3a2;--pill-bad-line:#f0a8a8;--pill-warn-line:#e0c060;
+  }
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg:#f6f7f9;--panel:#ffffff;--line:#d5dae1;--fg:#1f2328;--dim:#5c6673;--acc:#0969da;--ok:#1a7f37;--warn:#9a6700;--bad:#cf222e;
+  --field-bg:#ffffff;--btn-bg:#f3f4f6;--nav-bg:#fbfbfc;--hover-bg:#eef1f5;--row-hover:#f1f4f8;--row-line:#e6e9ee;--sel-bg:#dbeafe;--sel-fg:#0b3d91;--tab-on-fg:#0969da;--anom-bg:#f1f4f8;
+  --badge-body-fg:#1a7f37;--badge-body-line:#94d3a2;
+  --badge-link-fg:#0969da;--badge-link-line:#9ac7f5;
+  --badge-up-fg:#9a6700;--badge-up-line:#e0c060;
+  --badge-exc-fg:#6639ba;--badge-exc-line:#c9b3ec;
+  --badge-dup-fg:#bc4c00;--badge-dup-line:#f0b37e;
+  --badge-nosmd-fg:#cf222e;--badge-nosmd-line:#f0a8a8;
+  --pill-ok-line:#94d3a2;--pill-bad-line:#f0a8a8;--pill-warn-line:#e0c060;
+}
+:root[data-theme="dark"]{color-scheme:dark}
 *{box-sizing:border-box}
 body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC",sans-serif;background:var(--bg);color:var(--fg)}
 header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
 h1{font-size:15px;margin:0 12px 0 0;font-weight:600}
-input[type=search]{background:#0f1216;border:1px solid var(--line);color:var(--fg);padding:6px 10px;border-radius:6px;min-width:320px}
-button{background:#232a33;color:var(--fg);border:1px solid var(--line);padding:6px 12px;border-radius:6px;cursor:pointer}
+input[type=search]{background:var(--field-bg);border:1px solid var(--line);color:var(--fg);padding:6px 10px;border-radius:6px;min-width:320px}
+button{background:var(--btn-bg);color:var(--fg);border:1px solid var(--line);padding:6px 12px;border-radius:6px;cursor:pointer}
 button:hover{border-color:var(--acc)}
 button.tab{border-radius:0;border:0;border-bottom:2px solid transparent;background:transparent}
-button.tab.on{border-bottom-color:var(--acc);color:#fff}
+button.tab.on{border-bottom-color:var(--acc);color:var(--tab-on-fg)}
 .meta{color:var(--dim);font-size:12px}
 main{display:grid;grid-template-columns:230px minmax(420px,1fr) 430px;height:calc(100vh - 56px)}
 nav,section,aside{overflow:auto;padding:10px 12px}
-nav{border-right:1px solid var(--line);background:#171b21}
+nav{border-right:1px solid var(--line);background:var(--nav-bg)}
 section{border-right:1px solid var(--line)}
-aside{background:#171b21}
+aside{background:var(--nav-bg)}
 nav h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 6px}
 nav a{display:flex;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;color:var(--fg);text-decoration:none;cursor:pointer;font-size:13px}
-nav a:hover{background:#222833}
-nav a.on{background:#243040;color:#fff}
+nav a:hover{background:var(--hover-bg)}
+nav a.on{background:var(--sel-bg);color:var(--sel-fg)}
 nav a span.n{color:var(--dim);font-size:12px}
-.row{display:grid;grid-template-columns:minmax(120px,1.1fr) 150px minmax(90px,1fr) 150px;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid #21262e;cursor:pointer;border-radius:4px;font-size:13px}
-.row:hover{background:#1e242c}
-.row.on{background:#243040}
+.row{display:grid;grid-template-columns:minmax(120px,1.1fr) 150px minmax(90px,1fr) 150px;gap:8px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--row-line);cursor:pointer;border-radius:4px;font-size:13px}
+.row:hover{background:var(--row-hover)}
+.row.on{background:var(--sel-bg);color:var(--sel-fg)}
 .row:focus{outline:2px solid var(--acc);outline-offset:-2px}
 .row .nm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row .pth,.row .tg{color:var(--dim);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
 .badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);margin:0 4px 2px 0;color:var(--dim)}
-.badge.body{color:#7ee787;border-color:#2b5a33}
-.badge.link{color:#79c0ff;border-color:#264b6b}
-.badge.up{color:#d29922;border-color:#5c4615}
-.badge.exc{color:#c297ff;border-color:#4b3a6b}
-.badge.dup{color:#ffa657;border-color:#6b3d16}
-.badge.nosmd{color:#f85149;border-color:#6b2622}
+.badge.body{color:var(--badge-body-fg);border-color:var(--badge-body-line)}
+.badge.link{color:var(--badge-link-fg);border-color:var(--badge-link-line)}
+.badge.up{color:var(--badge-up-fg);border-color:var(--badge-up-line)}
+.badge.exc{color:var(--badge-exc-fg);border-color:var(--badge-exc-line)}
+.badge.dup{color:var(--badge-dup-fg);border-color:var(--badge-dup-line)}
+.badge.nosmd{color:var(--badge-nosmd-fg);border-color:var(--badge-nosmd-line)}
 aside h3{margin:4px 0 6px;font-size:15px}
 dl{display:grid;grid-template-columns:88px 1fr;gap:4px 8px;margin:8px 0;font-size:13px}
 dt{color:var(--dim)}
 dd{margin:0;word-break:break-all}
-pre{background:#0f1216;border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:46vh}
+pre{background:var(--field-bg);border:1px solid var(--line);border-radius:6px;padding:10px;overflow:auto;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:46vh}
 pre.wide{max-height:none}
-.anom{font-size:13px;padding:6px 8px;border-left:3px solid var(--line);margin-bottom:6px;background:#1a1f26;border-radius:4px}
+.anom{font-size:13px;padding:6px 8px;border-left:3px solid var(--line);margin-bottom:6px;background:var(--anom-bg);border-radius:4px}
 .anom.check{border-left-color:var(--bad)}
 .anom.info{border-left-color:var(--warn)}
 .anom .sc{color:var(--dim);font-size:11px;margin-right:6px}
@@ -727,11 +768,11 @@ pre.wide{max-height:none}
 .stats{color:var(--dim);font-size:12px;margin:4px 0 10px}
 .stats b{color:var(--fg)}
 .pill{font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
-.pill.ok{color:var(--ok);border-color:#2b5a33}
-.pill.bad{color:var(--bad);border-color:#6b2622}
-.pill.warn{color:var(--warn);border-color:#5c4615}
+.pill.ok{color:var(--ok);border-color:var(--pill-ok-line)}
+.pill.bad{color:var(--bad);border-color:var(--pill-bad-line)}
+.pill.warn{color:var(--warn);border-color:var(--pill-warn-line)}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
-.toolbar select{background:#0f1216;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.toolbar select,header select{background:var(--field-bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
 .hide{display:none!important}
 </style></head><body>
 <header>
@@ -740,6 +781,11 @@ pre.wide{max-height:none}
   <button id="refresh" title="重新扫描">刷新</button>
   <button class="tab on" data-tab="browse">浏览</button>
   <button class="tab" data-tab="audit">审计</button>
+  <select id="theme" title="页面主题" aria-label="页面主题">
+    <option value="auto">主题：自动</option>
+    <option value="light">主题：浅色</option>
+    <option value="dark">主题：深色</option>
+  </select>
   <span class="meta" id="stamp"></span>
 </header>
 <main>
@@ -1008,6 +1054,30 @@ function render(){
 }
 
 (function boot(){
+  const THEME_KEY = 'skill-browser-theme';
+  const themeSel = $('#theme');
+  let themeMode = 'auto';
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === 'light' || saved === 'dark' || saved === 'auto') themeMode = saved;
+  } catch (e) {}
+  const applyTheme = mode => {
+    if (mode === 'light' || mode === 'dark') document.documentElement.dataset.theme = mode;
+    else delete document.documentElement.dataset.theme;
+    if (themeSel) themeSel.value = mode;
+  };
+  applyTheme(themeMode);
+  if (themeSel) themeSel.onchange = () => {
+    themeMode = themeSel.value;
+    applyTheme(themeMode);
+    try { localStorage.setItem(THEME_KEY, themeMode); } catch (e) {}
+  };
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSchemeChange = () => { if (themeMode === 'auto') applyTheme('auto'); };
+    if (mq.addEventListener) mq.addEventListener('change', onSchemeChange);
+    else if (mq.addListener) mq.addListener(onSchemeChange);
+  }
   const sortSel = $('#sort');
   sortSel.onchange = () => { state.sort = sortSel.value; renderList(); };
   $('#q').oninput = e => { state.q = e.target.value; renderList(); };

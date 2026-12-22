@@ -7,6 +7,13 @@
 - 菜单：`视图 → 刷新页面 ⌘R`、`视图 → 重新扫描 ⇧⌘R`、`视图 → 显示日志 ⌘L`
 - 日志：`~/Library/Logs/skillManage/skill-manage.log`（每次启动重建）
 
+## 主题（深色 / 浅色）
+
+页面主题由同一份 CSS 变量控制，默认 `auto` 跟随系统外观；窗口与 WKWebView 的底色用
+`NSColor.windowBackgroundColor`，App 不强制 `NSAppearance`。页面顶部「主题」下拉可手动切
+`auto / light / dark`，选择存在 `localStorage` 的 `skill-browser-theme` 键（`--export` 静态快照
+同样支持，`file://` 下 localStorage 不可用时自动退回 `auto`，不报错）。
+
 ## 两种打开方式
 
 原生窗口不需要也行，源码同时给了两条路，任选一条：

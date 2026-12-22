@@ -241,6 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         config.websiteDataStore = .nonPersistent()   // nothing to persist: static read-only page
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 860), configuration: config)
         web.autoresizingMask = [.width, .height]
+        web.appearance = nil   // follow the system appearance
+        web.underPageBackgroundColor = .windowBackgroundColor
 
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
@@ -250,6 +252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         win.title = "Skill 管理"
         win.minSize = NSSize(width: 760, height: 520)
+        win.appearance = nil   // follow the system appearance
+        win.backgroundColor = .windowBackgroundColor
         win.contentView = web
         win.delegate = self
         win.center()
@@ -264,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         <!doctype html><html lang="zh"><head><meta charset="utf-8">
         <style>
           :root { color-scheme: light dark; }
+          html, body { background: Canvas; color: CanvasText; }
           body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
                  font: 15px/1.6 -apple-system, "PingFang SC", sans-serif; }
           .box { text-align:center; opacity:.75; }
@@ -284,6 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         <!doctype html><html lang="zh"><head><meta charset="utf-8">
         <style>
           :root { color-scheme: light dark; }
+          html, body { background: Canvas; color: CanvasText; }
           body { margin:0; padding:40px; font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; }
           h1 { font-size:19px; margin:0 0 14px; }
           pre { background: rgba(127,127,127,.14); padding:14px; border-radius:8px;

@@ -212,7 +212,7 @@ python3 scripts/skill-browser.py --port 8799
 python3 scripts/skill-browser.py --export /tmp/skills.html
 ```
 
-覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。只读约束：仅监听 `127.0.0.1`，只接受 GET/HEAD，`/api/skill` 只读白名单根内的 `SKILL.md`，不做任何写入；安装/迁移仍按本文 §3、§5 执行。「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。
+覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。只读约束：仅监听 `127.0.0.1`，只接受 GET/HEAD，`/api/skill` 只读白名单根内的 `SKILL.md`，不做任何写入；安装/迁移仍按本文 §3、§5 执行。「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。
 
 `--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容）。要对外分享先确认这三层都能公开，或只截单项页面。
 
