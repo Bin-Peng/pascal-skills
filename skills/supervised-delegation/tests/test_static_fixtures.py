@@ -28,6 +28,12 @@ class ArchiveContractTests(unittest.TestCase):
 
     def test_builtin_templates_validate_offline(self):
         self.assertEqual(validate_builtin_templates(SKILL_DIR), [])
+        packet_text = (SKILL_DIR / "templates" / "evidence-packet.yaml").read_text(encoding="utf-8")
+        self.assertIn("slices/S02/evidence/", packet_text)
+        self.assertNotIn("evidence/S02/", packet_text)
+        spec_text = (SKILL_DIR / "templates" / "worker-spec.yaml").read_text(encoding="utf-8")
+        self.assertIn("shared task_root", spec_text)
+        self.assertNotIn("shared evidence root", spec_text)
 
     def test_simple_task_boundary_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -170,7 +176,7 @@ class EvidencePacketFixtureTests(unittest.TestCase):
         errors = validate_evidence_packet(document)
         self.assertTrue(any("slices/S02/evidence/" in item for item in errors), errors)
 
-    def test_public_skill_or_parent_escape_evidence_root_is_rejected(self):
+    def test_public_skill_or_parent_escape_task_root_is_rejected(self):
         document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
         document["scope"]["task_root"] = "/tmp/../.agents/skills/general/supervised-delegation"
         errors = validate_evidence_packet(document)

@@ -27,6 +27,6 @@ report_events:
   - blocked_or_need_decision
 deadline: "2026-01-01T10:20:00+07:00"
 stop_conditions:
-  - "Evidence slice is complete and written to the shared evidence root."
+  - "Evidence slice is complete and written under the shared task_root (scope.task_root)."
   - "Budget or deadline is exhausted; return partial evidence and stop reason."
   - "Worker needs a decision or a safe stopping point; use ask and pause affected work."
