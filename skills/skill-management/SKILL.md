@@ -214,6 +214,48 @@ python3 scripts/skill-browser.py --export /tmp/skills.html
 
 覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。浏览与审计保持只读（仅 GET/HEAD；`/api/skill` 只读白名单根内的 `SKILL.md`）；「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容），且不含市场写操作（市场页签只显示禁用说明）。要对外分享先确认这三层都能公开，或只截单项页面。
 
+#### 阶段 1 统一只读扫描（资产 / 来源）
+
+`scripts/skill_assets.py` 是只读统一扫描层，提供可扩展的 Provider（外部来源/市场）与 AssetAdapter（Skill/MCP/Plugin/Hook/CLI）接口；`scripts/skill-browser.py` 的 `/api/assets`、`/api/sources`、页面「资产」「来源」页签和 `--export` 使用同一份领域模型。阶段 1 完成 Skill；阶段 2（2026-12-22）已补齐五类只读发现：
+
+- **来源**：公共分类池、Bot 私有、项目（`skill-audit.json` 的 `projects`）、源码（`sources`）、五个客户端投影根、市场索引（`skill-market/index.json`）与内置市场缓存元数据（`skills.sh`、`anthropics/skills`）。HarnessKit Marketplace 仅保留 `unverified` 占位，等待 D3。
+- **资产字段**：名称、类型、所属 agent、来源（脱敏 URL/仓库）、版本与更新状态（阶段 1 仅区分「已记录版本 / 未知」，不联网检查）、权限（frontmatter `requires`）、健康/审计、启用状态、路径、错误。归并键为 `真实路径 + 类型 + 来源`；同名不同路径只标 `same_name_conflict`，不自动合并。
+- **健康规则**：悬空软链（`broken_symlink`）、缺失 frontmatter/name（`missing_metadata`）、名称不一致、同名多实体、上游外置、已知例外（`ego-browser` 只做 info 提示）。
+- **脱敏**：URL 进入领域模型前即去掉 userinfo/query/fragment；页面、API、导出与 HTTP 日志均不出现原始敏感段。
+- **阶段 2 MCP**：Codex `config.toml [mcp_servers]`、Claude `~/.claude.json`（含 `projects[*].mcpServers`）、Pi `mcp.json`、OpenCode `opencode.json`；仅解析名称、transport、启用状态与脱敏 URL/命令摘要，`env`/`http_headers`/`headers` 的值不进入模型。
+- **阶段 2 Plugin**：Claude `plugins/installed_plugins.json` + `settings.json#enabledPlugins`、Codex `[plugins]`、OpenCode `plugins/`、DSH `profiles/*/cordis*.yml` 的插件包名；缺失安装路径/禁用状态分别标 `missing_path`/`disabled`。
+- **阶段 2 Hook**：Claude `settings.json#hooks`、Codex `hooks.json` + `config.toml hooks.state`（同一事件+序号合并为一条并同时保留 executable/state 标记）；命令只保留可读摘要（如 `claude-hook.sh`、`orca-agent-hook`），不返回脚本正文或参数。
+- **阶段 2 CLI**：从 `PATH` 与受控候选清单（node/npm/python3/git/gh/magpie/orca/codex/claude 等）发现可执行文件；不执行 `--version`，不探测网络，不做安装/升级。
+- **阶段 2 Marketplace**：Provider 结构包含 `skills.sh`、`anthropics`、`Pascal Local`、`HarnessKit Marketplace`；前三者复用现有市场能力，HarnessKit Marketplace 默认 `unverified` 占位，可在 `~/.agents/skill-manage/providers.json` 配置地址但阶段 2 仍不联网验证、不伪造数据。
+- **只读**：扫描不发网络请求、不写被扫描目录；`--export` 继续保持只读；现有市场写端点（显式确认 + token + 备份/回滚）保持不变。
+
+新增只读查询端点：`GET /api/assets`（支持 `q/type/layer/agent/status/source/transport`）、`GET /api/sources`（支持 `q/category/status`）；`GET /api/inventory` 在原有三层字段之外增加 `assets/sources/providers/adapters/diagnostics`（含 `assets_by_type`）。离线夹具测试见 `scripts/tests/test_skill_assets.py`。
+
+#### 阶段 3 统一 Marketplace Provider 与只读更新候选
+
+阶段 3（2026-12-22）在现有轻量 Python 架构上把市场能力统一到 Provider 接口，**不新增任何自动写操作**：
+
+- **Provider 结构**：`pascal_local`（本机公共池 / Bot / 项目 Skill，94 类已安装视图）、`skills.sh`、`anthropics`、`harnesskit_marketplace`；统一 `capabilities` 声明 browse/search/detail/update_check/download_plan，不支持的能力明确返回 `unsupported`，不伪造数据。
+- **复用现有安全实现**：skills.sh / anthropics 的浏览、详情、缓存、白名单主机、重定向校验与 GitHub API 限流回退继续由 `skill_market.py` 实现；Provider 层只做规范化、脱敏与统一结构。
+- **HarnessKit Marketplace**：D3 未定，默认保持 `unverified`；只有本地 `~/.agents/skill-manage/providers.json` 显式配置且标记 `verified=true` 才允许后续接入。阶段 3 对未验证来源返回可解释的 `unverified`，不发起网络请求、不编造地址或条目。
+- **只读更新候选**：`GET /api/provider/updates` 汇总 Provider 的只读比较，状态统一为 `update_available / up_to_date / unknown_source / local_modified / uncheckable`（缺失目录另标 `missing`）。本地改动判断复用 `skill_market.local_tree_info` 的树哈希，不修改任何安装目录，不自动更新。
+- **统一端点**：`GET /api/providers`、`GET /api/provider/browse`、`GET /api/provider/search`、`GET /api/provider/detail`、`GET /api/provider/updates`；旧 `/api/market`、`/api/market/detail`、`/api/market/updates` 与安装/更新/卸载写端点保持兼容不变。
+- **页面**：市场页签增加「统一 Provider」区域（skills.sh、anthropics、Pascal Local、HarnessKit 占位）与「统一更新候选（只读）」视图；现有市场面板的浏览、预览、计划、安装/更新/卸载不变。
+- **脱敏**：Provider 返回的 URL 统一经 `sanitize_source_url` 处理，userinfo/query/fragment 不进入页面、API、缓存、日志或导出。
+
+#### 阶段 4 受控 Skill 写入（预览 / 确认 / 备份 / 回滚）
+
+阶段 4（2026-12-22）在保留旧市场写安全机制的前提下，新增独立 `scripts/skill_ops.py` 提供统一 `OperationPlan` / `OperationRecord` 写入骨架；仅覆盖 **Skill**，MCP/Plugin/Hook/CLI 与 enable/disable 明确返回只读预览/不支持：
+
+- **默认 dry-run**：`POST /api/ops/plan` 只生成计划（目标、来源、版本、文件清单/大小/哈希、before/after、变化、风险、备份位置、回滚动作），不落盘；计划响应包含一次性 `confirm_token` 与 `plan_id`，默认 15 分钟（900s）过期。
+- **显式确认**：`POST /api/ops/execute` 必须同时带 `confirm=true`、`plan_id`、`confirm_token`，并仍需既有 `X-SkillManage-Token` 与同源检查；缺少确认/凭证返回 400/403，重复使用或过期返回 409/403。执行前重新计算计划，目标或来源漂移即拒绝。
+- **支持来源**：Marketplace（复用 skills.sh / anthropics）、本地路径（`source.type=local_path`）与本地 Git 仓库（`source.type=git`，`git archive` 只读提取，远程 URL 暂不支持）。本地源拒绝软链、路径穿越、`.env`/私钥/凭据文件与超限文件。
+- **支持动作**：`install`（可显式 `overwrite`）、`update`（默认拒绝覆盖本地有改动的目标，需 `allow_local_modified=true`）、`uninstall`、`rollback`（按 `record_id` 或 `manifest_path` 回滚）。
+- **备份与回滚**：写入前在 `~/orca-archives/skill-installs/<timestamp>-<name>/` 创建 `backup/` 与 `manifest.json`（记录 `OperationRecord`：`record_id`、`plan_id`、before/after、文件哈希、`before_index_entry`、日志、`rollback_available`）；写入采用同父临时目录 + 原子 rename，失败自动回滚并保留 manifest。`GET /api/ops/records` 只读列出归档记录。
+- **能力矩阵**：`GET /api/ops/capabilities` 明确 Skill 可写（install/update/uninstall/rollback，enable/disable 不支持）与 MCP/Plugin/Hook/CLI 只读预览。
+- **安全边界**：复用 `skill_market` 的 realpath 白名单（公共池分类 / Bot skills / 项目 `.agents/skills`）、归档根限制与大小限制；日志/清单脱敏，不记录凭据值。旧 `/api/market/*` 的安装/更新/卸载计划、备份与原子写入能力保持不变。
+- **页面**：资产详情为 Skill 提供「预览卸载计划 → 确认执行」入口；无 token 或静态快照禁用写按钮。
+
 #### Skill 市场页签（浏览 / 安装 / 更新 / 卸载）
 
 「市场」页签内置两个来源，只读浏览与写操作都在同一页面完成：

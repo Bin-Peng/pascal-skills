@@ -43,6 +43,8 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import skill_market as market  # noqa: E402  (same directory, released together)
+import skill_assets as assets_scan  # noqa: E402  (read-only unified scanner)
+import skill_ops as ops  # noqa: E402  (confirmed, backup/rollback Skill operations)
 
 HOME = Path.home()
 POOL = HOME / ".agents/skills"
@@ -541,11 +543,232 @@ def inventory(force: bool = False) -> dict:
     with _LOCK:
         if not force and _CACHE["data"] is not None and now - _CACHE["at"] < CACHE_TTL:
             return _CACHE["data"]
-    data = scan_all()
+    data = assets_scan.scan_all()
     with _LOCK:
         _CACHE["at"] = time.time()
         _CACHE["data"] = data
     return data
+
+
+def assets_api(query: dict) -> tuple[int, dict]:
+    force = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    data = inventory(force=force)
+    q = (query.get("q") or [""])[0]
+    asset_type = (query.get("type") or ["all"])[0]
+    layer = (query.get("layer") or ["all"])[0]
+    agent = (query.get("agent") or ["all"])[0]
+    status = (query.get("status") or ["all"])[0]
+    source = (query.get("source") or ["all"])[0]
+    transport = (query.get("transport") or ["all"])[0]
+    filtered = assets_scan.filter_assets(
+        data.get("assets") or [],
+        query=q,
+        asset_type=asset_type,
+        layer=layer,
+        agent=agent,
+        status=status,
+        source=source,
+        transport=transport,
+    )
+    return 200, {
+        "ok": True,
+        "generated_at": data.get("generated_at"),
+        "total": len(data.get("assets") or []),
+        "shown": len(filtered),
+        "items": filtered,
+        "stats": data.get("stats") or {},
+        "diagnostics": data.get("diagnostics") or {},
+    }
+
+
+def sources_api(query: dict) -> tuple[int, dict]:
+    force = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    data = inventory(force=force)
+    sources = data.get("sources") or []
+    category = (query.get("category") or ["all"])[0]
+    status = (query.get("status") or ["all"])[0]
+    q = (query.get("q") or [""])[0].strip().lower()
+    out = []
+    for source in sources:
+        if category != "all" and source.get("category") != category:
+            continue
+        if status != "all" and source.get("status") != status:
+            continue
+        if q:
+            hay = " ".join(
+                str(source.get(key) or "")
+                for key in ("name", "provider", "address", "origin", "detail", "category")
+            ).lower()
+            if q not in hay:
+                continue
+        out.append(source)
+    return 200, {
+        "ok": True,
+        "generated_at": data.get("generated_at"),
+        "total": len(sources),
+        "shown": len(out),
+        "items": out,
+        "providers": data.get("providers") or [],
+        "adapters": data.get("adapters") or [],
+        "warnings": data.get("warnings") or [],
+        "diagnostics": data.get("diagnostics") or {},
+    }
+
+
+def _provider_context():
+    return assets_scan.ScanContext(
+        HOME,
+        POOL,
+        REGISTRY,
+        market.INDEX_FILE,
+        market.CACHE_DIR,
+    )
+
+
+def _provider_instances() -> list:
+    return [
+        assets_scan.PascalLocalProvider(),
+        assets_scan.BuiltinMarketProvider(assets_scan.PROVIDER_SKILLS_SH, "skills.sh", "https://www.skills.sh/"),
+        assets_scan.BuiltinMarketProvider(assets_scan.PROVIDER_ANTHROPICS, "anthropics/skills", "https://github.com/anthropics/skills"),
+        assets_scan.HarnessKitMarketplaceProvider(),
+    ]
+
+
+def providers_api(query: dict) -> tuple[int, dict]:
+    """List normalized providers with capabilities, sources, and config notes."""
+    force = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    data = inventory(force=force)
+    providers = []
+    by_id = {p["id"]: p for p in (data.get("providers") or [])}
+    for instance in _provider_instances():
+        desc = instance.describe()
+        desc["capabilities"] = instance.capabilities()
+        desc["sources"] = [
+            s.to_dict() if hasattr(s, "to_dict") else dict(s)
+            for s in (data.get("sources") or [])
+            if (s.get("provider") if isinstance(s, dict) else getattr(s, "provider", None)) == instance.provider_id
+        ]
+        providers.append(desc)
+    # Keep any provider described by the scanner that is not in this list.
+    known = {p["id"] for p in providers}
+    for provider_id, desc in by_id.items():
+        if provider_id not in known:
+            providers.append(desc)
+    return 200, {
+        "ok": True,
+        "generated_at": data.get("generated_at"),
+        "providers": providers,
+        "warnings": data.get("warnings") or [],
+        "diagnostics": data.get("diagnostics") or {},
+        "read_only": True,
+    }
+
+
+def _provider_by_id(provider_id: str):
+    for provider in _provider_instances():
+        if provider.provider_id == provider_id:
+            return provider
+    return None
+
+
+def provider_browse_api(query: dict) -> tuple[int, dict]:
+    provider_id = (query.get("provider") or query.get("source") or [""])[0]
+    provider = _provider_by_id(provider_id)
+    if provider is None:
+        return 404, {"ok": False, "error": f"未知 provider：{provider_id!r}", "error_code": "unknown_provider"}
+    view = (query.get("view") or [None])[0]
+    refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    limit = query.get("limit", ["200"])[0]
+    result = provider.browse(_provider_context(), view=view, refresh=refresh, limit=limit)
+    if result.get("ok") or result.get("error_code") in ("unsupported", "unverified"):
+        return 200, result
+    return 502, result
+
+
+def provider_search_api(query: dict) -> tuple[int, dict]:
+    provider_id = (query.get("provider") or query.get("source") or [""])[0]
+    provider = _provider_by_id(provider_id)
+    if provider is None:
+        return 404, {"ok": False, "error": f"未知 provider：{provider_id!r}", "error_code": "unknown_provider"}
+    q = (query.get("q") or [""])[0]
+    view = (query.get("view") or [None])[0]
+    refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    limit = query.get("limit", ["200"])[0]
+    result = provider.search(_provider_context(), q, view=view, refresh=refresh, limit=limit)
+    if result.get("ok") or result.get("error_code") in ("unsupported", "unverified"):
+        return 200, result
+    return 502, result
+
+
+def provider_detail_api(query: dict) -> tuple[int, dict]:
+    provider_id = (query.get("provider") or query.get("source") or [""])[0]
+    provider = _provider_by_id(provider_id)
+    if provider is None:
+        return 404, {"ok": False, "error": f"未知 provider：{provider_id!r}", "error_code": "unknown_provider"}
+    skill_id = (query.get("skill_id") or query.get("name") or [""])[0]
+    repo = (query.get("repo") or [None])[0]
+    refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    result = provider.detail(_provider_context(), skill_id=skill_id, repo=repo, refresh=refresh)
+    if result.get("ok"):
+        return 200, result
+    status = result.get("status") if isinstance(result.get("status"), int) else 502
+    return status, result
+
+
+def provider_updates_api(query: dict) -> tuple[int, dict]:
+    provider_id = (query.get("provider") or query.get("source") or ["all"])[0]
+    refresh = (query.get("refresh") or ["0"])[0] not in ("0", "", "false")
+    keys = query.get("keys") or None
+    if keys:
+        keys = [item for item in keys if item]
+    if provider_id in ("all", ""):
+        providers = _provider_instances()
+    else:
+        provider = _provider_by_id(provider_id)
+        if provider is None:
+            return 404, {"ok": False, "error": f"未知 provider：{provider_id!r}", "error_code": "unknown_provider"}
+        providers = [provider]
+    items: list[dict] = []
+    per_provider: list[dict] = []
+    for provider in providers:
+        if not provider.supports("update_check"):
+            per_provider.append({"provider": provider.provider_id, "supported": False, "items": 0})
+            continue
+        result = provider.update_check(_provider_context(), refresh=refresh, keys=keys)
+        entries = result.get("items") or []
+        for entry in entries:
+            entry = dict(entry)
+            entry["provider"] = provider.provider_id
+            items.append(entry)
+        per_provider.append(
+            {
+                "provider": provider.provider_id,
+                "supported": True,
+                "ok": bool(result.get("ok")),
+                "items": len(entries),
+                "summary": result.get("summary") or {},
+                "error": result.get("error"),
+                "network_used": result.get("network_used"),
+            }
+        )
+    return 200, {
+        "ok": True,
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "providers": per_provider,
+        "items": items,
+        "summary": assets_scan.update_candidate_summary(items),
+        "read_only": True,
+        "auto_apply": False,
+    }
+
+
+def ops_capabilities_api() -> tuple[int, dict]:
+    return 200, ops.capability_matrix()
+
+
+def ops_records_api(query: dict) -> tuple[int, dict]:
+    limit = query.get("limit", ["50"])[0]
+    return 200, ops.list_records(limit)
 
 
 # --------------------------------------------------------------------------
@@ -859,7 +1082,10 @@ class Handler(BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def log_message(self, fmt, *args):  # keep stdout/stderr tidy
-        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+        message = fmt % args
+        message = re.sub(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@", r"\1[redacted]@", message)
+        message = re.sub(r"([?&](?:token|access_token|api_key|key|secret|password)=)[^&\s]+", r"\1[redacted]", message, flags=re.IGNORECASE)
+        sys.stderr.write("%s - %s\n" % (self.address_string(), message))
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None, head_only: bool = False):
         self.send_response(code)
@@ -901,6 +1127,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/market/install",
                 "/api/market/update",
                 "/api/market/uninstall",
+                "/api/ops/plan",
+                "/api/ops/execute",
             ):
                 self.close_connection = True
                 self._json(404, {"ok": False, "error": "not found", "path": route})
@@ -933,12 +1161,17 @@ class Handler(BaseHTTPRequestHandler):
                 elif route == "/api/market/update":
                     payload = market.execute_update(body)
                     invalidate_inventory()
+                elif route == "/api/ops/plan":
+                    payload = ops.plan_operation(body)
+                elif route == "/api/ops/execute":
+                    payload = ops.execute_operation(body)
+                    invalidate_inventory()
                 else:
                     payload = market.execute_uninstall(body)
                     invalidate_inventory()
                 self._json(200, payload)
             except market.MarketError as exc:
-                if route in ("/api/market/install", "/api/market/update", "/api/market/uninstall"):
+                if route in ("/api/market/install", "/api/market/update", "/api/market/uninstall", "/api/ops/execute"):
                     invalidate_inventory()
                 self._json(exc.status, exc.as_dict())
             except Exception as exc:
@@ -1018,6 +1251,33 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/inventory":
                 force = query.get("refresh", ["0"])[0] not in ("0", "", "false")
                 self._json(200, inventory(force=force), head_only=head_only)
+            elif route == "/api/assets":
+                code, payload = assets_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/sources":
+                code, payload = sources_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/providers":
+                code, payload = providers_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/provider/browse":
+                code, payload = provider_browse_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/provider/search":
+                code, payload = provider_search_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/provider/detail":
+                code, payload = provider_detail_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/provider/updates":
+                code, payload = provider_updates_api(query)
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/ops/capabilities":
+                code, payload = ops_capabilities_api()
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/ops/records":
+                code, payload = ops_records_api(query)
+                self._json(code, payload, head_only=head_only)
             elif route == "/api/skill":
                 try:
                     limit = int(query.get("lines", ["120"])[0])
@@ -1175,6 +1435,15 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
 button.danger{color:var(--bad);border-color:var(--pill-bad-line)}
 button:disabled{opacity:.5;cursor:not-allowed}
 .row.mk{grid-template-columns:minmax(120px,1.15fr) 108px 78px minmax(100px,1.4fr) 88px!important}
+.row.asset{grid-template-columns:minmax(140px,1.2fr) 64px 74px minmax(110px,1.1fr) 94px 150px!important}
+.row.source{grid-template-columns:minmax(130px,1fr) 74px 84px minmax(140px,1.6fr) 70px!important}
+.badge.type{color:var(--badge-link-fg);border-color:var(--badge-link-line)}
+.badge.err{color:var(--badge-nosmd-fg);border-color:var(--badge-nosmd-line)}
+.badge.warn{color:var(--badge-up-fg);border-color:var(--badge-up-line)}
+.badge.broken{color:var(--badge-nosmd-fg);border-color:var(--badge-nosmd-line)}
+.badge.mismatch{color:var(--badge-up-fg);border-color:var(--badge-up-line)}
+.filter-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px}
+.filter-row select,.filter-row input{background:var(--field-bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font-size:12px}
 .mk-form{border:1px solid var(--line);border-radius:8px;padding:10px;margin:10px 0;background:var(--panel)}
 .mk-field{display:grid;grid-template-columns:92px 1fr;gap:6px 8px;align-items:center;margin:6px 0}
 .mk-field label{color:var(--dim);font-size:12px}
@@ -1196,6 +1465,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
   <input id="q" type="search" placeholder="按名称 / 描述 / 路径过滤…" autocomplete="off">
   <button id="refresh" title="重新扫描 / 刷新市场">刷新</button>
   <button class="tab on" data-tab="browse">浏览</button>
+  <button class="tab" data-tab="assets">资产</button>
+  <button class="tab" data-tab="sources">来源</button>
   <button class="tab" data-tab="market">市场</button>
   <button class="tab" data-tab="audit">审计</button>
   <select id="theme" title="页面主题" aria-label="页面主题">
@@ -1213,6 +1484,18 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <select id="sort"><option value="name">按名称</option><option value="layer">按层级</option><option value="path">按路径</option></select>
       <select id="marketView" class="hide"><option value="all-time">skills.sh 总榜</option><option value="hot">skills.sh 热门（hot）</option><option value="trending">skills.sh 趋势（trending）</option></select>
     </div>
+    <div class="filter-row hide" id="assetFilters">
+      <select id="assetType"><option value="all">全部类型</option><option value="skill">Skill</option><option value="mcp">MCP</option><option value="plugin">Plugin</option><option value="hook">Hook</option><option value="cli">CLI</option></select>
+      <select id="assetLayer"><option value="all">全部层级</option><option value="public">公共池</option><option value="toplevel">池顶层</option><option value="bot">Bot 私有</option><option value="project">项目</option><option value="client">客户端投影</option></select>
+      <select id="assetAgent"><option value="all">全部 Agent</option><option value="claude">claude</option><option value="codex">codex</option><option value="pi">pi</option><option value="dsh">dsh</option><option value="opencode">opencode</option></select>
+      <select id="assetStatus"><option value="all">全部状态</option><option value="ok">无告警</option><option value="warning">有警告</option><option value="error">有错误</option><option value="disabled">未启用/失效</option></select>
+      <select id="assetTransport"><option value="all">全部传输/类型</option><option value="http">HTTP</option><option value="stdio">stdio</option><option value="executable">可执行</option></select>
+      <select id="assetSource"><option value="all">全部来源</option></select>
+    </div>
+    <div class="filter-row hide" id="sourceFilters">
+      <select id="sourceCategory"><option value="all">全部分类</option><option value="local_source">本地来源</option><option value="bot_root">Bot 根</option><option value="project_root">项目根</option><option value="client_root">客户端投影根</option><option value="asset_config">资产配置</option><option value="market_index">市场索引</option><option value="market_provider">市场 Provider</option></select>
+      <select id="sourceStatus"><option value="all">全部状态</option><option value="available">可用</option><option value="missing">缺失</option><option value="unverified">未验证</option><option value="error">错误</option></select>
+    </div>
     <div id="rows"></div>
   </section>
   <aside id="detail"><div class="empty">左侧选择一个 Skill 查看真身、软链链路与投影。</div></aside>
@@ -1222,9 +1505,14 @@ button:disabled{opacity:.5;cursor:not-allowed}
 const STATIC = window.__STATIC__ === true;
 const EMBEDDED = window.__INVENTORY__ || null;
 const state = {data:null, scope:'all', group:null, q:'', sel:null, sort:'name', tab:'browse',
+  assetFilters:{type:'all', layer:'all', agent:'all', status:'all', transport:'all', source:'all'},
+  sourceFilters:{category:'all', status:'all'}, assetSel:null, sourceSel:null,
   market:{source:'skills.sh', view:'all-time', scope:'source', q:'', items:[], meta:null, loaded:false,
           loading:false, error:null, selected:null, detail:null, updates:null, updatesLoading:false,
-          updatesError:null, status:null, statusLoading:false, statusError:null}};
+          updatesError:null, status:null, statusLoading:false, statusError:null,
+          providerScope:'legacy', providers:null, providerLoading:false, providerError:null,
+          providerItems:[], providerMeta:null, providerSelected:null, providerDetail:null,
+          providerUpdates:null, providerUpdatesLoading:false, providerUpdatesError:null}};
 const WRITE_TOKEN = window.__SM_TOKEN__ || '';
 const $ = s => document.querySelector(s);
 const el = (t, cls, txt) => { const n = document.createElement(t); if (cls) n.className = cls; if (txt !== undefined && txt !== null) n.textContent = txt; return n; };
@@ -1239,7 +1527,7 @@ function items(d){
   take(d.layers && d.layers.project, 'project');
   return out;
 }
-function layerName(l){ return l === 'public' ? '公共池' : l === 'toplevel' ? '池顶层' : l === 'bot' ? 'Bot 私有' : '项目'; }
+function layerName(l){ return l === 'public' ? '公共池' : l === 'toplevel' ? '池顶层' : l === 'bot' ? 'Bot 私有' : l === 'client' ? '客户端投影' : '项目'; }
 function groupOf(it){
   if (it.layer === 'public') return 'public/' + it.category;
   if (it.layer === 'toplevel') return 'public/__toplevel__';
@@ -1464,6 +1752,344 @@ function renderAudit(){
   exec();
 }
 
+function assetTypeLabel(t){ return ({skill:'Skill',mcp:'MCP',plugin:'Plugin',hook:'Hook',cli:'CLI'})[t] || t || '?'; }
+function updateStatusLabel(s){ return ({version_recorded:'已记录版本',unknown:'未知（未检查更新）',not_checked:'未检查（本阶段不联网）'})[s] || s || '未知'; }
+function healthSummary(a){
+  const list = a.health || [];
+  if (!list.length) return '正常';
+  const errs = list.filter(h => h.severity === 'error').length;
+  const warns = list.filter(h => h.severity === 'warning').length;
+  const infos = list.filter(h => h.severity === 'info').length;
+  const parts = [];
+  if (errs) parts.push('错误 ' + errs);
+  if (warns) parts.push('警告 ' + warns);
+  if (infos) parts.push('提示 ' + infos);
+  return parts.join(' · ');
+}
+function healthStatus(a){
+  const list = a.health || [];
+  if (list.some(h => h.severity === 'error')) return 'err';
+  if (list.some(h => h.severity === 'warning')) return 'warn';
+  if (list.some(h => h.severity === 'info')) return 'unk';
+  return 'ok';
+}
+function visibleAssets(){
+  const all = (state.data && state.data.assets) || [];
+  const f = state.assetFilters;
+  const q = state.q.trim().toLowerCase();
+  return all.filter(a => {
+    if (f.type !== 'all' && a.type !== f.type) return false;
+    if (f.layer !== 'all' && a.layer !== f.layer) return false;
+    if (f.agent !== 'all' && !(a.agents || []).includes(f.agent)) return false;
+    if (f.status === 'ok' && (a.health || []).some(h => h.severity === 'warning' || h.severity === 'error')) return false;
+    if (f.status === 'warning' && !(a.health || []).some(h => h.severity === 'warning')) return false;
+    if (f.status === 'error' && !(a.health || []).some(h => h.severity === 'error')) return false;
+    if (f.status === 'disabled' && a.enabled !== false) return false;
+    if (f.transport !== 'all' && a.transport !== f.transport) return false;
+    if (f.source !== 'all' && a.source_id !== f.source && a.source !== f.source) return false;
+    if (!q) return true;
+    const hay = [a.name, a.type, a.description, a.path, a.real_path, a.config_path, a.source, a.source_url, a.source_name, a.category, a.bot, a.project, a.transport, a.command, a.endpoint, (a.events || []).join(' '), (a.agents || []).join(' '), (a.health || []).map(h => h.category + ' ' + h.message).join(' ')].join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  }).sort((a, b) => {
+    if (state.sort === 'layer') return (a.layer + a.name).localeCompare(b.layer + b.name);
+    if (state.sort === 'path') return String(a.path).localeCompare(String(b.path));
+    return a.name.localeCompare(b.name);
+  });
+}
+function renderAssetNav(){
+  const nav = $('#nav'), d = state.data, all = d.assets || [];
+  nav.innerHTML = '';
+  nav.appendChild(el('h2', null, '统一资产'));
+  const byType = t => all.filter(a => a.type === t).length;
+  ['all','skill','mcp','plugin','hook','cli'].forEach(t => {
+    const a = mkNavLink(t === 'all' ? '全部类型' : assetTypeLabel(t), state.assetFilters.type === t, () => {
+      state.assetFilters.type = t; state.assetSel = null; render();
+    }, byType(t));
+    nav.appendChild(a);
+  });
+  nav.appendChild(el('h2', null, '按层级'));
+  [['public','公共池'],['bot','Bot 私有'],['project','项目'],['toplevel','池顶层'],['client','客户端投影']].forEach(([v, label]) => {
+    nav.appendChild(mkNavLink(label, state.assetFilters.layer === v, () => {
+      state.assetFilters.layer = state.assetFilters.layer === v ? 'all' : v; state.assetSel = null; render();
+    }, all.filter(a => a.layer === v).length));
+  });
+  nav.appendChild(el('h2', null, '诊断'));
+  const errors = all.filter(a => (a.health || []).some(h => h.severity === 'error')).length;
+  const warnings = all.filter(a => (a.health || []).some(h => h.severity === 'warning')).length;
+  nav.appendChild(mkNavLink('有错误', state.assetFilters.status === 'error', () => {
+    state.assetFilters.status = state.assetFilters.status === 'error' ? 'all' : 'error'; state.assetSel = null; render();
+  }, errors));
+  nav.appendChild(mkNavLink('有警告', state.assetFilters.status === 'warning', () => {
+    state.assetFilters.status = state.assetFilters.status === 'warning' ? 'all' : 'warning'; state.assetSel = null; render();
+  }, warnings));
+  nav.appendChild(el('h2', null, '说明'));
+  const diag = d.diagnostics || {};
+  nav.appendChild(el('div', 'meta', '阶段 2 只读扫描：Skill / MCP / Plugin / Hook / CLI 均已发现；写入仍禁用。'));
+  nav.appendChild(el('div', 'meta', (diag.network_used ? '已联网' : '未联网') + ' · ' + (diag.write_performed ? '有写入' : '未写入') + ' · 不依赖 Rust'));
+}
+function renderAssetList(){
+  const rows = $('#rows');
+  rows.innerHTML = '';
+  const foo = document.querySelectorAll('.filter-row').forEach(n => n.classList.add('hide'));
+  $('#assetFilters').classList.remove('hide');
+  const f = state.assetFilters;
+  ['assetType','assetLayer','assetAgent','assetStatus','assetTransport','assetSource'].forEach(id => {
+    const node = $('#' + id);
+    if (node) node.value = id === 'assetType' ? f.type : id === 'assetLayer' ? f.layer : id === 'assetAgent' ? f.agent : id === 'assetStatus' ? f.status : id === 'assetTransport' ? f.transport : f.source;
+  });
+  const list = visibleAssets();
+  const total = (state.data.assets || []).length;
+  const stats = $('#stats');
+  stats.textContent = '';
+  stats.appendChild(el('b', null, String(list.length)));
+  stats.appendChild(document.createTextNode(' / ' + total + ' 个统一资产 · 类型 ' + assetTypeLabel(state.assetFilters.type === 'all' ? '全部' : state.assetFilters.type) + ' · 来源 ' + ((state.data.sources || []).length) + ' 个'));
+  if (!list.length) {
+    const type = state.assetFilters.type;
+    rows.appendChild(el('div', 'empty', '没有匹配的统一资产' + (type !== 'all' ? '（类型：' + assetTypeLabel(type) + '）' : '')));
+    return;
+  }
+  list.forEach(a => {
+    const row = el('div', 'row asset' + (state.assetSel && state.assetSel.id === a.id ? ' on' : ''));
+    row.tabIndex = 0;
+    const nm = el('div', 'nm');
+    nm.appendChild(document.createTextNode(a.name));
+    nm.appendChild(document.createTextNode(' '));
+    nm.appendChild(el('span', 'badge type', assetTypeLabel(a.type)));
+    (a.flags || []).filter(f => ['broken','nosmd','dup','exc','mismatch','disabled','multi_agent'].includes(f)).forEach(f => {
+      const labels = {broken:'失效软链',nosmd:'缺元数据',dup:'同名多实体',exc:'已知例外',mismatch:'名称不一致',disabled:'已禁用',multi_agent:'多 Agent 共享'};
+      nm.appendChild(el('span', 'badge ' + f, labels[f] || f));
+    });
+    row.appendChild(nm);
+    row.appendChild(el('div', null, layerName(a.layer)));
+    const agents = el('div', 'meta', (a.agents || []).join(', ') || '—');
+    row.appendChild(agents);
+    const p = el('div', 'pth', a.config_path || a.path || '');
+    p.title = (a.config_path || a.path || '') + (a.transport ? ' · ' + a.transport : '');
+    row.appendChild(p);
+    row.appendChild(el('div', 'meta', a.source_name || a.source || '—'));
+    const hs = el('div', 'meta');
+    hs.appendChild(el('span', 'pill ' + (healthStatus(a) === 'err' ? 'bad' : healthStatus(a) === 'warn' ? 'warn' : healthStatus(a) === 'ok' ? 'ok' : ''), healthSummary(a)));
+    hs.appendChild(el('div', 'meta', (a.transport ? a.transport + ' · ' : '') + (a.version ? ('v' + a.version) : updateStatusLabel(a.update_status))));
+    row.appendChild(hs);
+    const pick = () => { state.assetSel = a; renderAssetList(); renderAssetDetail(); };
+    row.onclick = pick;
+    row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    rows.appendChild(row);
+  });
+}
+function renderAssetDetail(){
+  const box = $('#detail');
+  box.innerHTML = '';
+  const a = state.assetSel;
+  if (!a) { box.appendChild(el('div', 'empty', '左侧选择一个统一资产查看类型、来源、权限与健康信息。')); return; }
+  const h = el('h3');
+  h.appendChild(document.createTextNode(a.name + ' '));
+  h.appendChild(el('span', 'badge type', assetTypeLabel(a.type)));
+  box.appendChild(h);
+  const dl = el('dl');
+  detailPair(dl, '类型', assetTypeLabel(a.type));
+  detailPair(dl, '层级', layerName(a.layer) + (a.category ? ' / ' + a.category : '') + (a.bot ? ' / ' + a.bot : '') + (a.project ? ' / ' + a.project : ''));
+  detailPair(dl, 'Agent', (a.agents || []).join('，') || '未知 / 无投影');
+  detailPair(dl, '来源', a.source || '未知');
+  if (a.source_name) detailPair(dl, '来源来源', a.source_name);
+  detailPair(dl, '来源地址', a.source_url || '未知 / 不适用');
+  detailPair(dl, '版本', a.version || '未知');
+  detailPair(dl, '更新状态', updateStatusLabel(a.update_status));
+  detailPair(dl, '权限', (a.permissions || []).length ? a.permissions.join('，') : '未知 / 未声明');
+  detailPair(dl, '启用', a.enabled === false ? '否 / 失效' : a.enabled === true ? '是' : '未知');
+  detailPair(dl, '路径', a.path || '');
+  detailPair(dl, '真身', a.real_path || '（无法解析）');
+  if (a.transport) detailPair(dl, '传输/形态', a.transport);
+  if (a.command) detailPair(dl, '命令摘要', a.command);
+  if (a.endpoint) detailPair(dl, '端点（脱敏）', a.endpoint);
+  if (a.events && a.events.length) detailPair(dl, '事件', a.events.join('，'));
+  if (a.credentials_present) detailPair(dl, '凭据', '配置声明了凭据/密钥（值未读取、未展示）');
+  if (a.provider_name) detailPair(dl, 'Provider', a.provider_name);
+  if (a.source_scope) detailPair(dl, '配置范围', a.source_scope);
+  detailPair(dl, '归并键', a.merge_key || '');
+  if (a.referenced_by && a.referenced_by.length) detailPair(dl, '被引用', a.referenced_by.join('，'));
+  box.appendChild(dl);
+  const health = el('div');
+  health.appendChild(el('div', 'meta', '健康 / 审计（只读）'));
+  if (!(a.health || []).length) health.appendChild(el('div', 'empty', '无健康告警'));
+  (a.health || []).forEach(f => {
+    const item = el('div', 'anom ' + (f.severity === 'error' ? 'check' : 'info'));
+    item.appendChild(el('span', 'sc', String(f.severity || '').toUpperCase()));
+    item.appendChild(el('span', 'sc', f.category || ''));
+    item.appendChild(document.createTextNode(f.message || ''));
+    if (f.evidence) item.appendChild(el('div', 'meta', f.evidence));
+    health.appendChild(item);
+  });
+  box.appendChild(health);
+  if (a.description) { box.appendChild(el('div', 'meta', '描述')); box.appendChild(el('pre', null, a.description)); }
+  if (a.preview) { box.appendChild(el('div', 'meta', 'SKILL.md 预览')); box.appendChild(el('pre', null, a.preview)); }
+  if (a.type === 'skill') {
+    renderAssetOps(box, a);
+  } else {
+    box.appendChild(el('div', 'meta', '只读视图：MCP/Plugin/Hook/CLI 写入语义未充分验证（D2/D4），仅只读预览；敏感环境变量与请求头值未进入模型。'));
+  }
+}
+function renderAssetOps(box, a) {
+  const section = el('div', 'mk-form');
+  section.appendChild(el('div', 'meta', 'Skill 操作（先预览计划，再确认执行；支持备份与回滚）'));
+  const status = el('span', 'meta');
+  const bar = el('div', 'toolbar');
+  const unBtn = el('button', 'danger', '预览卸载计划…');
+  const rbInfo = el('span', 'meta');
+  bar.appendChild(unBtn);
+  bar.appendChild(status);
+  section.appendChild(bar);
+  const pre = el('pre', null, '尚未生成计划。');
+  section.appendChild(pre);
+  const actBar = el('div', 'toolbar');
+  const confirmBtn = el('button', 'primary', '确认执行上述计划');
+  confirmBtn.disabled = true;
+  confirmBtn.classList.add('hide');
+  actBar.appendChild(confirmBtn);
+  section.appendChild(actBar);
+  let pending = null;
+  const showPlan = plan => {
+    pending = plan;
+    const lines = [
+      '动作：' + plan.action + ' / 类型：' + (plan.asset_type || 'skill'),
+      '名称：' + (plan.name || '?'),
+      '目标：' + ((plan.target && plan.target.path) || '不适用'),
+      '来源：' + JSON.stringify(plan.source || {}, null, 1),
+      '版本：' + JSON.stringify(plan.version || {}, null, 1),
+      '文件数 / 大小：' + (plan.file_count || 0) + ' / ' + fmtBytes(plan.total_size || 0),
+      '变化：' + JSON.stringify(plan.changes || {}, null, 1),
+      '备份：' + JSON.stringify(plan.backup || {}, null, 1),
+      '回滚：' + JSON.stringify(plan.rollback || {}, null, 1),
+      '风险：' + ((plan.risks || []).join('，') || '无'),
+      '提示：' + ((plan.warnings || []).join('；') || '无'),
+    ];
+    if (!plan.supported) lines.push('不支持：' + (plan.blocked_reason || '该类型仅只读预览'));
+    if (plan.blocked_reason) lines.push('阻断原因：' + plan.blocked_reason);
+    if (plan.plan_id) lines.push('plan_id：' + plan.plan_id);
+    if (plan.expires_at) lines.push('过期时间：' + plan.expires_at);
+    pre.textContent = lines.join('\n');
+    confirmBtn.classList.toggle('hide', !(plan.can_execute && plan.confirm_token && WRITE_TOKEN));
+  };
+  unBtn.onclick = async () => {
+    if (STATIC) { status.textContent = '静态快照不支持写操作'; return; }
+    if (!WRITE_TOKEN) { status.textContent = '当前页面无写 token，写操作已禁用'; return; }
+    status.textContent = '生成卸载预览…';
+    const res = await writeApi('/api/ops/plan', {action:'uninstall', asset_type:'skill', target:{layer:a.layer, category:a.category, bot:a.bot, project:a.project, name:a.name}});
+    if (!res.ok) { pre.textContent = '计划失败：' + ((res.data && res.data.error) || ('HTTP ' + res.status)); return; }
+    status.textContent = '预览已生成（未落盘）';
+    showPlan(res.data);
+  };
+  confirmBtn.onclick = async () => {
+    if (!pending || !pending.plan_id || !pending.confirm_token) return;
+    status.textContent = '执行中…';
+    confirmBtn.disabled = true;
+    const res = await writeApi('/api/ops/execute', {action:pending.action, asset_type:pending.asset_type, target:pending.target, key:pending.target && pending.target.path, source:pending.source, confirm:true, plan_id:pending.plan_id, confirm_token:pending.confirm_token});
+    pre.textContent = JSON.stringify(res.data || res, null, 1);
+    status.textContent = res.ok ? '执行成功（可回滚）' : '执行失败';
+    confirmBtn.disabled = false;
+    confirmBtn.classList.add('hide');
+    if (res.ok) { try { state.data = await load(true); } catch(e) {} }
+  };
+  box.appendChild(section);
+}
+function sourceCategoryLabel(c){ return ({local_source:'本地来源',bot_root:'Bot 根',project_root:'项目根',client_root:'客户端投影根',asset_config:'资产配置',market_index:'市场索引',market_provider:'市场 Provider'})[c] || c || '?'; }
+function sourceStatusLabel(s){ return ({available:'可用',missing:'缺失',unverified:'未验证',error:'错误'})[s] || s || '?'; }
+function visibleSources(){
+  const all = (state.data && state.data.sources) || [];
+  const f = state.sourceFilters;
+  const q = state.q.trim().toLowerCase();
+  return all.filter(s => {
+    if (f.category !== 'all' && s.category !== f.category) return false;
+    if (f.status !== 'all' && s.status !== f.status) return false;
+    if (!q) return true;
+    const hay = [s.id, s.name, s.provider, s.address, s.origin, s.detail, s.error, s.category, s.local_path].join(' ').toLowerCase();
+    return hay.indexOf(q) >= 0;
+  });
+}
+function renderSourceNav(){
+  const nav = $('#nav'), all = (state.data && state.data.sources) || [];
+  nav.innerHTML = '';
+  nav.appendChild(el('h2', null, '来源总览'));
+  nav.appendChild(mkNavLink('全部来源', state.sourceFilters.category === 'all', () => { state.sourceFilters.category = 'all'; state.sourceSel = null; render(); }, all.length));
+  const cats = [...new Set(all.map(s => s.category))];
+  cats.forEach(c => nav.appendChild(mkNavLink(sourceCategoryLabel(c), state.sourceFilters.category === c, () => { state.sourceFilters.category = c; state.sourceSel = null; render(); }, all.filter(s => s.category === c).length)));
+  nav.appendChild(el('h2', null, 'Provider / Adapter'));
+  nav.appendChild(el('div', 'meta', 'Providers：' + ((state.data.providers || []).map(p => p.id).join('，') || '无')));
+  nav.appendChild(el('div', 'meta', 'Adapters：' + ((state.data.adapters || []).map(a => a.id + (a.capabilities && a.capabilities.supported === false ? '（未支持）' : '')).join('，') || '无')));
+  if ((state.data.warnings || []).length) {
+    nav.appendChild(el('h2', null, '降级提示'));
+    (state.data.warnings || []).forEach(w => nav.appendChild(el('div', 'anom info', String(w))));
+  }
+}
+function renderSourceList(){
+  const rows = $('#rows');
+  rows.innerHTML = '';
+  document.querySelectorAll('.filter-row').forEach(n => n.classList.add('hide'));
+  $('#sourceFilters').classList.remove('hide');
+  const f = state.sourceFilters;
+  const cs = $('#sourceCategory'), ss = $('#sourceStatus');
+  if (cs) cs.value = f.category;
+  if (ss) ss.value = f.status;
+  const list = visibleSources();
+  const stats = $('#stats'); stats.textContent = '';
+  stats.appendChild(el('b', null, String(list.length)));
+  stats.appendChild(document.createTextNode(' / ' + ((state.data.sources || []).length) + ' 个来源 · 本阶段只读本地元数据，不发起网络请求'));
+  if (!list.length) { rows.appendChild(el('div', 'empty', '没有匹配的来源')); return; }
+  list.forEach(s => {
+    const row = el('div', 'row source' + (state.sourceSel && state.sourceSel.id === s.id ? ' on' : ''));
+    row.tabIndex = 0;
+    row.appendChild(el('div', 'nm', s.name || s.id));
+    row.appendChild(el('div', null, sourceCategoryLabel(s.category)));
+    row.appendChild(el('div', null, (() => { const p = el('span', 'pill ' + (s.status === 'available' ? 'ok' : s.status === 'error' ? 'bad' : 'warn'), sourceStatusLabel(s.status)); return p; })()));
+    const ad = el('div', 'pth', s.address || '');
+    ad.title = s.address || '';
+    row.appendChild(ad);
+    row.appendChild(el('div', 'meta', s.skill_count == null ? '—' : String(s.skill_count)));
+    const pick = () => { state.sourceSel = s; renderSourceList(); renderSourceDetail(); };
+    row.onclick = pick;
+    row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    rows.appendChild(row);
+  });
+}
+function renderSourceDetail(){
+  const box = $('#detail');
+  box.innerHTML = '';
+  const s = state.sourceSel;
+  if (!s) { box.appendChild(el('div', 'empty', '左侧选择一个来源查看脱敏地址、Provider 能力与降级信息。')); return; }
+  box.appendChild(el('h3', null, s.name || s.id));
+  const dl = el('dl');
+  detailPair(dl, '分类', sourceCategoryLabel(s.category));
+  detailPair(dl, 'Provider', s.provider || '未知');
+  detailPair(dl, '状态', sourceStatusLabel(s.status));
+  detailPair(dl, '地址（脱敏）', s.address || '');
+  detailPair(dl, '来源模块', s.origin || '');
+  detailPair(dl, '条目数', s.skill_count == null ? '未知' : String(s.skill_count));
+  if (s.provider_configurable) detailPair(dl, '可配置', '是（本地配置文件配置后仍需人工验证，不发起网络请求）');
+  if (s.detail) detailPair(dl, '说明', s.detail);
+  if (s.error) detailPair(dl, '错误', s.error);
+  if (s.redacted) detailPair(dl, '脱敏', (s.redactions || []).join('，') || '已移除敏感段');
+  detailPair(dl, '能力', JSON.stringify(s.capabilities || {}, null, 1));
+  box.appendChild(dl);
+  if (s.local_path) { box.appendChild(el('div', 'meta', '本地路径')); box.appendChild(el('pre', null, s.local_path)); }
+  box.appendChild(el('div', 'meta', '原始凭据、token 与 userinfo 不进入领域模型、页面、API 或导出。'));
+}
+function renderAssetsTab(){
+  renderAssetNav();
+  $('#listbar').classList.remove('hide');
+  $('#sort').classList.remove('hide');
+  $('#marketView').classList.add('hide');
+  renderAssetList();
+  renderAssetDetail();
+}
+function renderSourcesTab(){
+  renderSourceNav();
+  $('#listbar').classList.remove('hide');
+  $('#sort').classList.add('hide');
+  $('#marketView').classList.add('hide');
+  renderSourceList();
+  renderSourceDetail();
+}
+
 function fmtBytes(n){
   n = Number(n||0);
   if (n < 1024) return n + ' B';
@@ -1608,12 +2234,14 @@ function mkNavLink(label, on, onclick, count){
 function setMarketSource(source){
   const m = state.market;
   if (m.source === source && m.scope === 'source') return;
+  m.providerScope = 'legacy';
   m.source = source; m.scope = 'source'; m.items = []; m.meta = null; m.loaded = false;
   m.error = null; m.selected = null; m.detail = null;
   renderMarket();
 }
 function setMarketScope(scope){
   const m = state.market;
+  m.providerScope = 'legacy';
   m.scope = scope; m.selected = null; m.detail = null;
   renderMarket();
 }
@@ -1663,10 +2291,96 @@ function ensureMarket(){
   }
   if (m.scope === 'source' && !m.loaded && !m.loading && !m.error) { loadMarket(false); }
   if (m.scope === 'updates' && m.updates === null && !m.updatesLoading && !m.updatesError) { loadUpdates(false); }
+  if (m.providerScope === 'unified' || m.providerScope === 'unified_updates') {
+    ensureProviders();
+  }
+}
+
+async function ensureProviders(force){
+  const m = state.market;
+  if (STATIC) return;
+  if (!force && m.providers) return;
+  if (m.providerLoading) return;
+  m.providerLoading = true;
+  m.providerError = null;
+  try {
+    const r = await fetch('/api/providers' + (force ? '?refresh=1' : ''));
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    m.providers = j.providers || [];
+  } catch(e) {
+    m.providerError = e.message;
+    m.providers = [];
+  } finally {
+    m.providerLoading = false;
+    if (state.tab === 'market' && m.providerScope === 'unified') renderMarket();
+  }
+}
+async function loadProviderBrowse(providerId, force){
+  const m = state.market;
+  m.providerScope = 'unified';
+  m.providerLoading = true;
+  m.providerError = null;
+  m.providerSelected = null;
+  m.providerDetail = null;
+  if (state.tab === 'market') renderMarket();
+  const q = new URLSearchParams({provider: providerId, refresh: force ? '1' : '0', limit: '600'});
+  try {
+    const r = await fetch('/api/provider/browse?' + q.toString());
+    const j = await r.json();
+    m.providerMeta = j;
+    m.providerItems = (j.ok === false) ? [] : (j.items || []);
+    if (j.ok === false) m.providerError = j.error || '浏览失败';
+  } catch(e) {
+    m.providerError = e.message;
+    m.providerItems = [];
+    m.providerMeta = null;
+  } finally {
+    m.providerLoading = false;
+    if (state.tab === 'market') renderMarket();
+  }
+}
+async function loadProviderUpdates(force){
+  const m = state.market;
+  m.providerUpdatesLoading = true;
+  m.providerUpdatesError = null;
+  try {
+    const r = await fetch('/api/provider/updates?provider=all' + (force ? '&refresh=1' : ''));
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    m.providerUpdates = j;
+  } catch(e) {
+    m.providerUpdatesError = e.message;
+  } finally {
+    m.providerUpdatesLoading = false;
+    if (state.tab === 'market' && m.scope === 'unified_updates') renderMarket();
+  }
 }
 function renderMarketNav(){
   const m = state.market, nav = $('#nav');
   nav.innerHTML = '';
+  nav.appendChild(el('h2', null, '统一 Provider'));
+  const providers = m.providers || [];
+  if (!providers.length) {
+    nav.appendChild(el('div', 'empty', m.providerLoading ? '加载中…' : (m.providerError || '暂无 Provider')));
+    if (!m.providerLoading && !m.providerError && !STATIC) ensureProviders();
+  }
+  providers.forEach(p => {
+    const caps = p.capabilities || {};
+    const label = p.name + (caps.browse ? '' : '（未验证/只读占位）');
+    nav.appendChild(mkNavLink(label, m.providerScope === 'unified' && m.selectedProvider === p.id, () => {
+      m.selectedProvider = p.id;
+      loadProviderBrowse(p.id, false);
+    }, caps.browse ? '' : '未验证'));
+  });
+  nav.appendChild(mkNavLink('统一更新候选（只读）', m.providerScope === 'unified_updates', () => {
+    m.providerScope = 'unified_updates';
+    m.selectedProvider = null;
+    m.scope = 'unified_updates';
+    if (!m.providerUpdates) loadProviderUpdates(false);
+    renderMarket();
+  }, m.providerUpdates ? (m.providerUpdates.items || []).length : ''));
+  nav.appendChild(el('h2', null, '原市场面板'));
   nav.appendChild(el('h2', null, '市场来源'));
   nav.appendChild(mkNavLink('skills.sh 热门榜', m.scope === 'source' && m.source === 'skills.sh', () => setMarketSource('skills.sh'), m.source === 'skills.sh' && m.meta ? m.meta.total : ''));
   nav.appendChild(mkNavLink('anthropics/skills', m.scope === 'source' && m.source === 'anthropics', () => setMarketSource('anthropics'), m.source === 'anthropics' && m.meta ? m.meta.total : ''));
@@ -1702,6 +2416,14 @@ function renderMarketList(){
   if (STATIC) return;
   const m = state.market, rows = $('#rows');
   rows.innerHTML = '';
+  if (m.providerScope === 'unified_updates') {
+    renderUnifiedUpdates();
+    return;
+  }
+  if (m.providerScope === 'unified') {
+    renderUnifiedProviderList();
+    return;
+  }
   if (m.scope === 'updates') {
     const bar = el('div', 'toolbar');
     const check = el('button', null, '检查更新');
@@ -1800,10 +2522,164 @@ function updateLayerFields(){
   set('#mkRowBot', layer === 'bot');
   set('#mkRowProject', layer === 'project');
 }
+function updateCandidateLabel(s){
+  return ({update_available:'有更新', up_to_date:'已最新', unknown_source:'来源未知', local_modified:'本地有改动', uncheckable:'不可检查', missing:'缺失'})[s] || s || '未知';
+}
+function updateCandidateClass(s){
+  return ({update_available:'warn', up_to_date:'ok', local_modified:'warn', uncheckable:'bad', missing:'bad', unknown_source:''})[s] || '';
+}
+function renderUnifiedProviderList(){
+  const m = state.market, rows = $('#rows');
+  if (m.providerLoading && !m.providerItems.length) { rows.appendChild(el('div', 'empty', '加载 Provider 数据中…')); return; }
+  const stats = $('#stats'); stats.textContent = '';
+  if (m.providerMeta) {
+    stats.appendChild(el('b', null, String(m.providerMeta.total || 0)));
+    stats.appendChild(document.createTextNode(' 条 · 显示 ' + (m.providerMeta.shown || 0)
+      + (m.providerMeta.cached ? ' · 缓存' : '') + (m.providerMeta.stale ? ' · 旧缓存' : '')
+      + (m.providerMeta.fetched_at ? ' · ' + m.providerMeta.fetched_at : '')));
+    if (m.providerMeta.warning) stats.appendChild(document.createTextNode(' · ' + m.providerMeta.warning));
+  }
+  if (m.providerError) { rows.appendChild(el('div', 'empty', 'Provider 加载失败：' + m.providerError)); return; }
+  const q = (m.q || '').trim().toLowerCase();
+  let list = m.providerItems || [];
+  if (q) {
+    list = list.filter(it => [it.name, it.skill_id, it.repo, it.source, it.description, it.path, it.commit, it.version].join(' ').toLowerCase().indexOf(q) >= 0);
+  }
+  if (!list.length) { rows.appendChild(el('div', 'empty', '没有匹配的 Provider 条目')); return; }
+  list.forEach(it => {
+    const row = el('div', 'row mk' + (m.providerSelected && m.providerSelected.id === it.id ? ' on' : ''));
+    row.tabIndex = 0;
+    const nm = el('div', 'nm');
+    nm.appendChild(document.createTextNode(it.name || '?'));
+    nm.appendChild(document.createTextNode(' '));
+    if (it.is_official) nm.appendChild(el('span', 'badge exc', '官方'));
+    if (it.is_installed) nm.appendChild(el('span', 'badge inst', '已安装'));
+    row.appendChild(nm);
+    row.appendChild(el('div', null, it.repo || it.source || '—'));
+    row.appendChild(el('div', 'meta', it.version ? ('v' + it.version) : (it.commit ? String(it.commit).slice(0,10) : '版本未知')));
+    const pth = el('div', 'pth', it.path || it.description || '');
+    pth.title = it.path || it.description || '';
+    row.appendChild(pth);
+    row.appendChild(el('div', 'meta', it.is_installed ? '已安装' : '未安装'));
+    const pick = () => {
+      m.providerSelected = it;
+      m.providerDetail = {loading:true, id:it.id};
+      renderMarketList(); renderMarketDetail();
+      const params = new URLSearchParams({provider: it.provider, skill_id: it.skill_id || it.name, repo: it.repo || ''});
+      fetch('/api/provider/detail?' + params.toString()).then(async r => {
+        let j; try { j = await r.json(); } catch(e) { j = {ok:false, error:'HTTP ' + r.status}; }
+        if (m.providerSelected === it) { m.providerDetail = {id:it.id, status:r.status, data:j}; renderMarketDetail(); }
+      }).catch(e => {
+        if (m.providerSelected === it) { m.providerDetail = {id:it.id, status:0, data:{ok:false, error:e.message}}; renderMarketDetail(); }
+      });
+    };
+    row.onclick = pick;
+    row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    rows.appendChild(row);
+  });
+}
+function renderUnifiedProviderDetail(){
+  const m = state.market, box = $('#detail');
+  const it = m.providerSelected;
+  if (!it) {
+    const p = (m.providers || []).find(x => x.id === m.selectedProvider);
+    box.appendChild(el('div', 'empty', p
+      ? (p.name + '：' + (p.capabilities && p.capabilities.browse ? '选择左侧条目查看统一详情（来源、版本、安装状态）。' : '尚未配置或未验证真实来源；不伪造地址或数据。'))
+      : '左侧选择一个 Provider 条目查看统一详情。'));
+    return;
+  }
+  const h = el('h3');
+  h.appendChild(document.createTextNode((it.name || '?') + ' '));
+  if (it.is_official) h.appendChild(el('span', 'badge exc', '官方'));
+  if (it.is_installed) h.appendChild(el('span', 'badge inst', '已安装'));
+  box.appendChild(h);
+  const dl = el('dl');
+  detailPair(dl, 'Provider', it.provider || '');
+  detailPair(dl, '来源', it.repo || it.source || '未知');
+  detailPair(dl, 'skill_id', it.skill_id || it.name || '');
+  detailPair(dl, 'repo 路径', it.path || '未知 / 不适用');
+  detailPair(dl, '版本 / commit', it.version || (it.commit ? String(it.commit).slice(0,12) : '未知'));
+  detailPair(dl, '更新状态', updateCandidateLabel(it.update_status));
+  detailPair(dl, '安装状态', it.is_installed ? '已安装' : '未安装');
+  detailPair(dl, '更新时间', it.updated_at || '未知');
+  if (it.url) detailPair(dl, '链接（脱敏）', it.url);
+  if (it.install_cmd) detailPair(dl, '官方 CLI', it.install_cmd);
+  if (it.description) detailPair(dl, 'description', it.description);
+  box.appendChild(dl);
+  const det = m.providerDetail;
+  if (det && det.id === it.id) {
+    if (det.loading) box.appendChild(el('div', 'empty', '读取详情中…'));
+    else if (!det.data || det.data.ok === false) box.appendChild(el('div', 'empty', '详情读取失败：' + ((det.data && det.data.error) || ('HTTP ' + det.status))));
+    else {
+      const d = det.data;
+      const ddl = el('dl');
+      if (d.commit) detailPair(ddl, '上游 commit', String(d.commit).slice(0,12));
+      if (d.file_count) detailPair(ddl, '文件数', String(d.file_count));
+      if (d.note) detailPair(ddl, '说明', d.note);
+      box.appendChild(ddl);
+      const content = String(d.content || d.preview || '');
+      if (content) box.appendChild(el('pre', null, content.slice(0, 20000)));
+    }
+  }
+  box.appendChild(el('div', 'meta', '只读视图：统一 Provider 不执行安装/更新/卸载；写操作仍只通过原市场面板的用户确认流程。'));
+}
+function renderUnifiedUpdates(){
+  const m = state.market, rows = $('#rows');
+  const bar = el('div', 'toolbar');
+  const check = el('button', null, '检查更新候选（只读）');
+  check.disabled = m.providerUpdatesLoading;
+  const st = el('span', 'meta');
+  bar.appendChild(check); bar.appendChild(st);
+  rows.appendChild(bar);
+  check.onclick = () => { m.providerUpdatesLoading = true; renderMarketList(); loadProviderUpdates(true); };
+  if (m.providerUpdatesLoading && !m.providerUpdates) { st.textContent = '检查中…（本地只读；联网比较由显式刷新触发）'; return; }
+  if (m.providerUpdatesError) { rows.appendChild(el('div', 'empty', '检查失败：' + m.providerUpdatesError)); return; }
+  const data = m.providerUpdates;
+  if (!data) { st.textContent = '点击按钮检查更新候选'; return; }
+  const sum = data.summary || {};
+  st.textContent = '有更新 ' + (sum.update_available||0) + ' · 已最新 ' + (sum.up_to_date||0) + ' · 本地有改动 ' + (sum.local_modified||0)
+    + ' · 来源未知 ' + (sum.unknown_source||0) + ' · 不可检查 ' + (sum.uncheckable||0) + ' · 缺失 ' + (sum.missing||0);
+  if (!(data.items || []).length) { rows.appendChild(el('div', 'empty', '没有可检查的已安装 Skill')); return; }
+  data.items.forEach(it => {
+    const row = el('div', 'row');
+    row.appendChild(el('div', 'nm', it.name || '?'));
+    row.appendChild(el('div', null, it.layer || ''));
+    const p = el('div', 'pth', it.path || ''); p.title = it.path || '';
+    row.appendChild(p);
+    const right = el('div');
+    right.appendChild(el('span', 'pill ' + updateCandidateClass(it.status), updateCandidateLabel(it.status)));
+    right.appendChild(el('div', 'meta', it.error || it.note || ''));
+    row.appendChild(right);
+    rows.appendChild(row);
+  });
+}
+function renderUnifiedUpdatesDetail(){
+  const box = $('#detail');
+  const data = state.market.providerUpdates;
+  if (!data) { box.appendChild(el('div', 'empty', '点击“检查更新候选（只读）”查看结果。')); return; }
+  box.appendChild(el('h3', null, '统一更新候选'));
+  const dl = el('dl');
+  detailPair(dl, '生成时间', data.generated_at || '未知');
+  detailPair(dl, '只读', data.read_only ? '是' : '否');
+  detailPair(dl, '自动应用', data.auto_apply ? '是' : '否');
+  detailPair(dl, '来源统计', JSON.stringify(data.summary || {}, null, 1));
+  box.appendChild(dl);
+  const pre = el('pre', null, JSON.stringify(data.providers || [], null, 2));
+  box.appendChild(pre);
+  box.appendChild(el('div', 'meta', '更新候选只读生成，不会修改任何安装目录或自动执行更新。'));
+}
 function renderMarketDetail(){
   if (STATIC) return;
   const m = state.market, box = $('#detail');
   box.innerHTML = '';
+  if (m.providerScope === 'unified_updates') {
+    renderUnifiedUpdatesDetail();
+    return;
+  }
+  if (m.providerScope === 'unified') {
+    renderUnifiedProviderDetail();
+    return;
+  }
   const item = m.selected;
   if (!item) { box.appendChild(el('div', 'empty', m.scope === 'updates' ? '左侧选择一个已安装的 Skill 查看更新/卸载。' : '左侧选择一个市场条目查看详情、预览 SKILL.md 并安装。')); return; }
   if (m.scope === 'updates') {
@@ -1955,14 +2831,21 @@ function renderMarketDetail(){
 function renderMarket(){
   const m = state.market, nav = $('#nav'), rows = $('#rows'), box = $('#detail'), bar = $('#listbar');
   $('#stamp').textContent = '生成于 ' + ((state.data && state.data.generated_at) || '?');
+  document.querySelectorAll('.filter-row').forEach(n => n.classList.add('hide'));
   if (STATIC) {
     nav.innerHTML = ''; rows.innerHTML = ''; box.innerHTML = ''; bar.classList.add('hide');
     rows.appendChild(el('div', 'empty', '静态快照不包含市场数据与写操作（安装/更新/卸载）。请打开 skillManage App 或本地服务使用市场页签。'));
     return;
   }
   renderMarketNav();
+  const unified = m.providerScope === 'unified' || m.providerScope === 'unified_updates';
   if (m.scope === 'updates') {
     bar.classList.add('hide');
+  } else if (unified) {
+    bar.classList.remove('hide');
+    $('#sort').classList.add('hide');
+    $('#marketView').classList.add('hide');
+    const stats = $('#stats'); stats.textContent = '';
   } else {
     bar.classList.remove('hide');
     $('#sort').classList.add('hide');
@@ -1981,7 +2864,24 @@ function renderMarket(){
 
 function render(){
   $('#stamp').textContent = '生成于 ' + (state.data.generated_at || '?');
+  if (state.data) {
+    const sel = $('#assetSource');
+    if (sel && sel.options.length <= 1) {
+      const seen = new Set();
+      (state.data.assets || []).forEach(a => {
+        if (a.source_id && !seen.has(a.source_id)) {
+          seen.add(a.source_id);
+          const o = el('option', null, (a.source_name || a.source_id));
+          o.value = a.source_id;
+          sel.appendChild(o);
+        }
+      });
+    }
+  }
   if (state.tab === 'market') { renderMarket(); return; }
+  if (state.tab === 'assets') { renderAssetsTab(); return; }
+  if (state.tab === 'sources') { renderSourcesTab(); return; }
+  document.querySelectorAll('.filter-row').forEach(n => n.classList.add('hide'));
   $('#sort').classList.remove('hide');
   $('#marketView').classList.add('hide');
   renderNav();
@@ -2019,7 +2919,11 @@ function render(){
     else if (mq.addListener) mq.addListener(onSchemeChange);
   }
   const sortSel = $('#sort');
-  sortSel.onchange = () => { state.sort = sortSel.value; renderList(); };
+  sortSel.onchange = () => {
+    state.sort = sortSel.value;
+    if (state.tab === 'assets') renderAssetList();
+    else renderList();
+  };
   const marketViewSel = $('#marketView');
   marketViewSel.onchange = () => {
     const m = state.market;
@@ -2030,8 +2934,23 @@ function render(){
   const qInput = $('#q');
   qInput.oninput = e => {
     if (state.tab === 'market') { state.market.q = e.target.value; renderMarketList(); }
+    else if (state.tab === 'assets') { state.q = e.target.value; renderAssetList(); }
+    else if (state.tab === 'sources') { state.q = e.target.value; renderSourceList(); }
     else { state.q = e.target.value; renderList(); }
   };
+  const bindSelect = (id, apply) => {
+    const node = $('#' + id);
+    if (!node) return;
+    node.onchange = () => { apply(node.value); state.assetSel = null; state.sourceSel = null; render(); };
+  };
+  bindSelect('assetType', v => { state.assetFilters.type = v; });
+  bindSelect('assetLayer', v => { state.assetFilters.layer = v; });
+  bindSelect('assetAgent', v => { state.assetFilters.agent = v; });
+  bindSelect('assetStatus', v => { state.assetFilters.status = v; });
+  bindSelect('assetTransport', v => { state.assetFilters.transport = v; });
+  bindSelect('assetSource', v => { state.assetFilters.source = v; });
+  bindSelect('sourceCategory', v => { state.sourceFilters.category = v; });
+  bindSelect('sourceStatus', v => { state.sourceFilters.status = v; });
   document.querySelectorAll('button.tab').forEach(b => {
     b.onclick = () => {
       document.querySelectorAll('button.tab').forEach(x => x.classList.remove('on'));
@@ -2040,6 +2959,12 @@ function render(){
       if (state.tab === 'market') {
         qInput.value = state.market.q || '';
         qInput.placeholder = '过滤市场条目（名称 / 描述 / repo）…';
+      } else if (state.tab === 'assets') {
+        qInput.value = state.q || '';
+        qInput.placeholder = '过滤统一资产（名称 / 类型 / 来源 / 路径 / 告警）…';
+      } else if (state.tab === 'sources') {
+        qInput.value = state.q || '';
+        qInput.placeholder = '过滤来源（名称 / Provider / 地址 / 状态）…';
       } else {
         qInput.value = state.q || '';
         qInput.placeholder = '按名称 / 描述 / 路径过滤…';

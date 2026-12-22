@@ -67,12 +67,13 @@ cp -R skills/incident-dispatch ~/.agents/skills/
 
 ```bash
 python3 -m unittest tests/registry/test_audit.py
+python3 -B -m unittest discover -s skills/skill-management/scripts/tests -t skills/skill-management/scripts -v
 python3 skills/browser-cdp-control/tests/offline_selftest.py
 bash skills/wikipara/tests/run_all.sh
 bash skills/skill-management/scripts/skill-audit.sh --source "$PWD/skills"
 ```
 
-`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目），`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
+`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目）、阶段 1/2 统一资产/来源视图、阶段 3 统一 Marketplace Provider / 只读更新候选（`/api/providers`、`/api/provider/*`），以及阶段 4 受控 Skill 写入计划/确认/备份/回滚（`/api/ops/*`，默认 dry-run + 一次性确认 token）；`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 
