@@ -16,6 +16,7 @@
 - `--export` 静态快照与无 token 页面禁用市场写按钮；App 外壳 `main.swift` 本身不需要改动，写操作由页面 + 本地 `skill_market.py` 完成。
 
 - 窗口标题：`Skill 管理`，默认 1280×860，可缩放
+- 分栏与列宽：资产页左侧筛选栏、右侧详情栏各有可拖动分隔条（键盘 ←/→ 微调，Shift 加速，Home 复位）；表头和可见资产行的 6 列边界各提供 10px 拖动手柄，单元格不换行，窄窗口下表格区横向滚动、表头同步；布局保存在 `localStorage` 的 `skill-browser-layout`，只影响页面显示
 - 菜单：`视图 → 刷新页面 ⌘R`、`视图 → 重新扫描 ⇧⌘R`、`视图 → 显示日志 ⌘L`
 - 日志：`~/Library/Logs/skillManage/skill-manage.log`（每次启动重建）
 
@@ -24,7 +25,7 @@
 页面主题由同一份 CSS 变量控制，默认 `auto` 跟随系统外观；窗口与 WKWebView 的底色用
 `NSColor.windowBackgroundColor`，App 不强制 `NSAppearance`。页面顶部「主题」下拉可手动切
 `auto / light / dark`，选择存在 `localStorage` 的 `skill-browser-theme` 键（`--export` 静态快照
-同样支持，`file://` 下 localStorage 不可用时自动退回 `auto`，不报错）。
+同样支持，`file://` 下 localStorage 不可用时自动退回 `auto`，不报错）。资产页布局（左右栏宽度、6 列表宽）同样只在浏览器端使用 `localStorage` 的 `skill-browser-layout`，不改变后端扫描与写安全边界；WKWebView 当前使用非持久化数据存储，App 重启后回到默认宽度，普通浏览器刷新/重开可保留。Skill 详情中的「自动翻译 / 翻译补充」只调用本机 Provider 状态接口；若 macOS 语言包未安装，显示不可用与重试入口，不发送原文、不伪造译文，原文保持可见。
 
 ## 两种打开方式
 

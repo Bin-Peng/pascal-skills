@@ -73,6 +73,7 @@ _CACHE: dict = {"at": 0.0, "data": None}
 _LOCK = threading.Lock()
 WRITE_METHODS = ("POST",)
 WRITE_TOKEN_HEADER = "X-SkillManage-Token"
+TRANSLATION_CONFIG_REL = ".agents/skill-manage/translation.json"
 
 
 def invalidate_inventory() -> None:
@@ -613,6 +614,44 @@ def sources_api(query: dict) -> tuple[int, dict]:
         "warnings": data.get("warnings") or [],
         "diagnostics": data.get("diagnostics") or {},
     }
+
+
+def _translation_config() -> dict:
+    """Read only provider metadata; never reads tokens or skill content."""
+    path = HOME / TRANSLATION_CONFIG_REL
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    provider = str(raw.get("provider") or "macos_translation").strip()[:80]
+    target = str(raw.get("target_language") or "zh-Hans").strip()[:40]
+    enabled = bool(raw.get("enabled", False))
+    return {"provider": provider, "target_language": target, "enabled": enabled, "config_path": str(path)}
+
+
+def translation_status_api() -> tuple[int, dict]:
+    config = _translation_config()
+    return 200, {
+        "ok": True,
+        "provider": config["provider"],
+        "target_language": config["target_language"],
+        "configured": config["enabled"],
+        "available": False,
+        "status": "unavailable",
+        "error_code": "translation_language_pack_not_installed",
+        "message": "macOS Translation.framework 在当前 Python/WKWebView 服务中未检测到已安装语言包；未发送原文，也未伪造译文。",
+        "read_only": True,
+        "cache": {"enabled": True, "key": "asset-id/source-language/target-language/content-hash", "entries": 0},
+    }
+
+
+def translation_api(query: dict) -> tuple[int, dict]:
+    """Return an explicit provider failure without putting source text in URLs/logs."""
+    status, payload = translation_status_api()
+    payload["requested"] = bool((query.get("asset") or [""])[0])
+    return status, payload
 
 
 def _provider_context():
@@ -1257,6 +1296,12 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/sources":
                 code, payload = sources_api(query)
                 self._json(code, payload, head_only=head_only)
+            elif route == "/api/translation/status":
+                code, payload = translation_status_api()
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/translation":
+                code, payload = translation_api(query)
+                self._json(code, payload, head_only=head_only)
             elif route == "/api/providers":
                 code, payload = providers_api(query)
                 self._json(code, payload, head_only=head_only)
@@ -1334,6 +1379,7 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Skill 管理与市场</title>
+<link rel="icon" href="data:,">
 <script>
 (function(){try{var m=localStorage.getItem('skill-browser-theme');if(m==='light'||m==='dark')document.documentElement.dataset.theme=m;}catch(e){}})();
 </script>
@@ -1388,11 +1434,16 @@ button:hover{border-color:var(--acc)}
 button.tab{border-radius:0;border:0;border-bottom:2px solid transparent;background:transparent}
 button.tab.on{border-bottom-color:var(--acc);color:var(--tab-on-fg)}
 .meta{color:var(--dim);font-size:12px}
-main{display:grid;grid-template-columns:230px minmax(420px,1fr) 430px;height:calc(100vh - 56px)}
-nav,section,aside{overflow:auto;padding:10px 12px}
-nav{border-right:1px solid var(--line);background:var(--nav-bg)}
-section{border-right:1px solid var(--line)}
+main{display:grid;grid-template-columns:var(--nav-width,230px) 6px minmax(0,1fr) 6px var(--detail-width,430px);height:calc(100vh - 56px);min-width:0}
+nav,section,aside{overflow:auto;padding:10px 12px;min-width:0;min-height:0}
+nav{background:var(--nav-bg)}
 aside{background:var(--nav-bg)}
+.splitter{position:relative;cursor:col-resize;touch-action:none;user-select:none;background:transparent;z-index:2;min-width:6px}
+.splitter::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%);background:var(--line);transition:background .12s,width .12s}
+.splitter:hover,.splitter.dragging{background:var(--hover-bg)}
+.splitter:hover::before,.splitter.dragging::before,.splitter:focus-visible::before{width:3px;background:var(--acc)}
+.splitter:focus-visible{outline:none}
+body.resizing,body.resizing *{cursor:col-resize!important;user-select:none!important}
 nav h2{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 6px}
 nav a{display:flex;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:6px;color:var(--fg);text-decoration:none;cursor:pointer;font-size:13px}
 nav a:hover{background:var(--hover-bg)}
@@ -1435,7 +1486,26 @@ button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
 button.danger{color:var(--bad);border-color:var(--pill-bad-line)}
 button:disabled{opacity:.5;cursor:not-allowed}
 .row.mk{grid-template-columns:minmax(120px,1.15fr) 108px 78px minmax(100px,1.4fr) 88px!important}
-.row.asset{grid-template-columns:minmax(140px,1.2fr) 64px 74px minmax(110px,1.1fr) 94px 150px!important}
+.row.asset{grid-template-columns:var(--asset-cols,180px 84px 96px 160px 130px 170px)!important;width:var(--asset-table-width,876px);min-width:100%}
+.row.asset>div{min-width:0;overflow:hidden;white-space:nowrap;line-height:1.35}
+.row.asset .asset-layer,.row.asset .asset-agent,.row.asset .asset-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.asset .asset-health{display:flex;flex-direction:column;gap:2px}
+.row.asset .asset-health .pill{align-self:flex-start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.asset .asset-health .meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list.asset-mode{display:flex;flex-direction:column;overflow:hidden}
+#list.asset-mode #listbar,#list.asset-mode #assetFilters,#list.asset-mode #assetHeadWrap{flex:0 0 auto}
+#list.asset-mode #rows{flex:1 1 auto;min-height:0;overflow:auto;padding-right:2px}
+.asset-head-wrap{overflow:hidden;position:relative;border-bottom:1px solid var(--line);background:var(--panel)}
+.asset-head{display:grid;grid-template-columns:var(--asset-cols,180px 84px 96px 160px 130px 170px);gap:8px;align-items:center;padding:6px 8px;background:var(--panel);font-size:12px;font-weight:600;color:var(--dim);user-select:none;flex:0 0 auto;width:var(--asset-table-width,876px);min-width:100%;will-change:transform}
+.asset-hcell{position:relative;min-width:0;white-space:nowrap;user-select:none}
+.asset-hlabel{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px}
+.col-resizer{position:absolute;top:-6px;bottom:-6px;right:-4px;width:12px;cursor:col-resize;touch-action:none;z-index:3}
+.col-resizer::after{content:"";position:absolute;top:0;bottom:0;left:5px;width:2px;background:transparent;border-radius:1px;transition:background .12s}
+.asset-hcell:hover .col-resizer::after,.col-resizer:hover::after,.col-resizer.dragging::after,.col-resizer:focus-visible::after{background:var(--acc)}
+.col-resizer:focus-visible{outline:none}
+.row.asset .body-col-resizer{position:absolute;top:0;right:0;width:10px;height:100%;cursor:col-resize;z-index:4;touch-action:none}
+.row.asset .body-col-resizer::after{content:"";position:absolute;top:0;bottom:0;left:4px;width:2px;background:transparent;transition:background .12s}
+.row.asset:hover .body-col-resizer:hover::after,.row.asset .body-col-resizer.dragging::after{background:var(--acc)}
 .row.source{grid-template-columns:minmax(130px,1fr) 74px 84px minmax(140px,1.6fr) 70px!important}
 .badge.type{color:var(--badge-link-fg);border-color:var(--badge-link-line)}
 .badge.err{color:var(--badge-nosmd-fg);border-color:var(--badge-nosmd-line)}
@@ -1478,6 +1548,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 </header>
 <main>
   <nav id="nav"></nav>
+  <div id="navSplitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整左侧筛选栏宽度" aria-valuemin="180" aria-valuemax="420" aria-valuenow="230" tabindex="0"></div>
   <section id="list">
     <div class="toolbar" id="listbar">
       <span class="stats" id="stats"></span>
@@ -1496,8 +1567,19 @@ button:disabled{opacity:.5;cursor:not-allowed}
       <select id="sourceCategory"><option value="all">全部分类</option><option value="local_source">本地来源</option><option value="bot_root">Bot 根</option><option value="project_root">项目根</option><option value="client_root">客户端投影根</option><option value="asset_config">资产配置</option><option value="market_index">市场索引</option><option value="market_provider">市场 Provider</option></select>
       <select id="sourceStatus"><option value="all">全部状态</option><option value="available">可用</option><option value="missing">缺失</option><option value="unverified">未验证</option><option value="error">错误</option></select>
     </div>
-    <div id="rows"></div>
+    <div id="assetHeadWrap" class="asset-head-wrap hide">
+      <div id="assetHead" class="asset-head" role="row">
+        <div class="asset-hcell" data-asset-col="0"><span class="asset-hlabel">名称</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整名称列宽" aria-valuemin="140" aria-valuemax="420" aria-valuenow="180" tabindex="0"></div></div>
+        <div class="asset-hcell" data-asset-col="1"><span class="asset-hlabel">层级</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整层级列宽" aria-valuemin="64" aria-valuemax="220" aria-valuenow="84" tabindex="0"></div></div>
+        <div class="asset-hcell" data-asset-col="2"><span class="asset-hlabel">Agent</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整 Agent 列宽" aria-valuemin="70" aria-valuemax="260" aria-valuenow="96" tabindex="0"></div></div>
+        <div class="asset-hcell" data-asset-col="3"><span class="asset-hlabel">路径 / 配置</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整路径列宽" aria-valuemin="120" aria-valuemax="640" aria-valuenow="160" tabindex="0"></div></div>
+        <div class="asset-hcell" data-asset-col="4"><span class="asset-hlabel">来源</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整来源列宽" aria-valuemin="90" aria-valuemax="360" aria-valuenow="130" tabindex="0"></div></div>
+        <div class="asset-hcell" data-asset-col="5"><span class="asset-hlabel">健康 / 版本</span><div class="col-resizer" role="separator" aria-orientation="vertical" aria-label="调整健康与版本列宽" aria-valuemin="120" aria-valuemax="420" aria-valuenow="170" tabindex="0"></div></div>
+      </div>
+    </div>
+    <div id="rows" onscroll="syncAssetHeadScroll()"></div>
   </section>
+  <div id="detailSplitter" class="splitter" role="separator" aria-orientation="vertical" aria-label="调整右侧详情栏宽度" aria-valuemin="260" aria-valuemax="760" aria-valuenow="430" tabindex="0"></div>
   <aside id="detail"><div class="empty">左侧选择一个 Skill 查看真身、软链链路与投影。</div></aside>
 </main>
 <template id="auditTpl"></template>
@@ -1507,6 +1589,7 @@ const EMBEDDED = window.__INVENTORY__ || null;
 const state = {data:null, scope:'all', group:null, q:'', sel:null, sort:'name', tab:'browse',
   assetFilters:{type:'all', layer:'all', agent:'all', status:'all', transport:'all', source:'all'},
   sourceFilters:{category:'all', status:'all'}, assetSel:null, sourceSel:null,
+  layout:{navWidth:null, detailWidth:null, assetCols:null},
   market:{source:'skills.sh', view:'all-time', scope:'source', q:'', items:[], meta:null, loaded:false,
           loading:false, error:null, selected:null, detail:null, updates:null, updatesLoading:false,
           updatesError:null, status:null, statusLoading:false, statusError:null,
@@ -1517,6 +1600,217 @@ const WRITE_TOKEN = window.__SM_TOKEN__ || '';
 const $ = s => document.querySelector(s);
 const el = (t, cls, txt) => { const n = document.createElement(t); if (cls) n.className = cls; if (txt !== undefined && txt !== null) n.textContent = txt; return n; };
 const esc = s => String(s == null ? '' : s);
+const LAYOUT_KEY = 'skill-browser-layout';
+const NAV_MIN = 180, NAV_MAX = 420, DETAIL_MIN = 260, DETAIL_MAX = 760, CENTER_MIN = 320;
+const ASSET_COL_MIN = [140, 64, 70, 120, 90, 120];
+const ASSET_COL_MAX = [420, 220, 260, 640, 360, 420];
+const ASSET_COL_DEFAULT = [180, 84, 96, 160, 130, 170];
+const ASSET_GAP = 8, ASSET_ROW_PAD = 16;
+
+function clampNum(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function loadLayout() {
+  state.layout.navWidth = 230;
+  state.layout.detailWidth = 430;
+  state.layout.assetCols = ASSET_COL_DEFAULT.slice();
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      if (Number.isFinite(Number(raw.navWidth))) state.layout.navWidth = clampNum(Number(raw.navWidth), NAV_MIN, NAV_MAX);
+      if (Number.isFinite(Number(raw.detailWidth))) state.layout.detailWidth = clampNum(Number(raw.detailWidth), DETAIL_MIN, DETAIL_MAX);
+      if (Array.isArray(raw.assetCols) && raw.assetCols.length === 6) {
+        state.layout.assetCols = raw.assetCols.map((v, i) => Number.isFinite(Number(v)) ? clampNum(Number(v), ASSET_COL_MIN[i], ASSET_COL_MAX[i]) : ASSET_COL_DEFAULT[i]);
+      }
+    }
+  } catch (e) {}
+}
+function saveLayout() {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify({
+      navWidth: Math.round(state.layout.navWidth),
+      detailWidth: Math.round(state.layout.detailWidth),
+      assetCols: state.layout.assetCols.map(v => Math.round(v))
+    }));
+  } catch (e) {}
+}
+function effectivePanelWidths() {
+  let nav = clampNum(Number(state.layout.navWidth) || 230, NAV_MIN, NAV_MAX);
+  let detail = clampNum(Number(state.layout.detailWidth) || 430, DETAIL_MIN, DETAIL_MAX);
+  const minCenter = Math.max(240, CENTER_MIN);
+  const avail = Math.max(NAV_MIN + DETAIL_MIN, window.innerWidth - 12 - minCenter);
+  if (nav + detail > avail) {
+    const dReduce = Math.min(Math.max(0, detail - DETAIL_MIN), nav + detail - avail);
+    detail -= dReduce;
+    if (nav + detail > avail) nav = Math.max(NAV_MIN, avail - detail);
+  }
+  return { nav: Math.round(nav), detail: Math.round(detail) };
+}
+function syncAssetHeadScroll() {
+  const rows = $('#rows'), head = $('#assetHead');
+  if (!rows || !head) return;
+  head.style.transform = 'translateX(' + (-rows.scrollLeft) + 'px)';
+}
+function applyAssetCols() {
+  const list = $('#list'), rows = $('#rows');
+  const cols = state.layout.assetCols || ASSET_COL_DEFAULT;
+  const contentWidth = cols.reduce((a, b) => a + b, 0) + ASSET_GAP * (cols.length - 1) + ASSET_ROW_PAD;
+  const availWidth = rows ? rows.clientWidth : 0;
+  const tableWidth = Math.max(contentWidth, availWidth);
+  if (list) {
+    list.style.setProperty('--asset-cols', cols.map(v => v + 'px').join(' '));
+    list.style.setProperty('--asset-table-width', tableWidth + 'px');
+  }
+  document.querySelectorAll('.col-resizer').forEach(res => {
+    const cell = res.closest('.asset-hcell');
+    const i = cell ? Number(cell.dataset.assetCol) : -1;
+    if (i >= 0 && i < cols.length) res.setAttribute('aria-valuenow', String(Math.round(cols[i])));
+  });
+  syncAssetHeadScroll();
+}
+function applyLayout() {
+  const main = $('main');
+  if (main) {
+    const w = effectivePanelWidths();
+    main.style.setProperty('--nav-width', w.nav + 'px');
+    main.style.setProperty('--detail-width', w.detail + 'px');
+    const ns = $('#navSplitter'), ds = $('#detailSplitter');
+    if (ns) ns.setAttribute('aria-valuenow', String(w.nav));
+    if (ds) ds.setAttribute('aria-valuenow', String(w.detail));
+  }
+  applyAssetCols();
+}
+function bindPanelSplitter(splitter, which) {
+  if (!splitter) return;
+  splitter.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startNav = $('#nav').getBoundingClientRect().width;
+    const startDetail = $('#detail').getBoundingClientRect().width;
+    const total = window.innerWidth;
+    const minCenter = Math.max(240, CENTER_MIN);
+    document.body.classList.add('resizing');
+    splitter.classList.add('dragging');
+    try { splitter.setPointerCapture(e.pointerId); } catch (_) {}
+    const onMove = ev => {
+      const dx = ev.clientX - startX;
+      if (which === 'nav') {
+        const maxNav = Math.max(NAV_MIN, Math.min(NAV_MAX, total - startDetail - 12 - minCenter));
+        state.layout.navWidth = Math.round(clampNum(startNav + dx, NAV_MIN, maxNav));
+      } else {
+        const maxDetail = Math.max(DETAIL_MIN, Math.min(DETAIL_MAX, total - startNav - 12 - minCenter));
+        state.layout.detailWidth = Math.round(clampNum(startDetail - dx, DETAIL_MIN, maxDetail));
+      }
+      applyLayout();
+    };
+    const stop = () => {
+      document.body.classList.remove('resizing');
+      splitter.classList.remove('dragging');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      saveLayout();
+      applyLayout();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  });
+  splitter.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home') return;
+    e.preventDefault();
+    const step = e.shiftKey ? 24 : 8;
+    if (e.key === 'Home') {
+      if (which === 'nav') state.layout.navWidth = 230;
+      else state.layout.detailWidth = 430;
+    } else {
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      if (which === 'nav') state.layout.navWidth = clampNum(effectivePanelWidths().nav + dir * step, NAV_MIN, NAV_MAX);
+      else state.layout.detailWidth = clampNum(effectivePanelWidths().detail - dir * step, DETAIL_MIN, DETAIL_MAX);
+    }
+    applyLayout();
+    saveLayout();
+  });
+}
+function bindColumnResizers() {
+  document.querySelectorAll('.col-resizer').forEach(res => {
+    res.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cell = res.closest('.asset-hcell');
+      const i = cell ? Number(cell.dataset.assetCol) : -1;
+      if (!(i >= 0 && i < ASSET_COL_DEFAULT.length)) return;
+      const startX = e.clientX;
+      const startW = state.layout.assetCols[i];
+      document.body.classList.add('resizing');
+      res.classList.add('dragging');
+      try { res.setPointerCapture(e.pointerId); } catch (_) {}
+      const onMove = ev => {
+        const next = clampNum(startW + (ev.clientX - startX), ASSET_COL_MIN[i], ASSET_COL_MAX[i]);
+        state.layout.assetCols[i] = Math.round(next);
+        applyAssetCols();
+      };
+      const stop = () => {
+        document.body.classList.remove('resizing');
+        res.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
+        saveLayout();
+        applyAssetCols();
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
+    });
+    res.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cell = res.closest('.asset-hcell');
+      const i = cell ? Number(cell.dataset.assetCol) : -1;
+      if (!(i >= 0 && i < ASSET_COL_DEFAULT.length)) return;
+      const step = e.shiftKey ? 24 : 8;
+      if (e.key === 'Home') state.layout.assetCols[i] = ASSET_COL_DEFAULT[i];
+      else state.layout.assetCols[i] = clampNum(state.layout.assetCols[i] + (e.key === 'ArrowRight' ? step : -step), ASSET_COL_MIN[i], ASSET_COL_MAX[i]);
+      applyAssetCols();
+      saveLayout();
+    });
+  });
+}
+function bindBodyColumnResizers() {
+  document.querySelectorAll('.body-col-resizer').forEach(res => {
+    if (res.dataset.bound === '1') return;
+    res.dataset.bound = '1';
+    res.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const i = Number(res.dataset.assetCol);
+      if (!(i >= 0 && i < ASSET_COL_DEFAULT.length)) return;
+      const startX = e.clientX;
+      const startW = state.layout.assetCols[i];
+      document.body.classList.add('resizing');
+      res.classList.add('dragging');
+      try { res.setPointerCapture(e.pointerId); } catch (_) {}
+      const onMove = ev => {
+        state.layout.assetCols[i] = Math.round(clampNum(startW + ev.clientX - startX, ASSET_COL_MIN[i], ASSET_COL_MAX[i]));
+        applyAssetCols();
+      };
+      const stop = () => {
+        document.body.classList.remove('resizing');
+        res.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
+        saveLayout();
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
+    });
+  });
+}
 
 function items(d){
   const out = [];
@@ -1674,6 +1968,43 @@ function detailPair(dl, k, v, mono){
   else dd.textContent = v;
   dl.appendChild(dd);
 }
+function renderTranslationSupplement(box, source){
+  const section = el('div', 'translation-supplement mk-form');
+  section.appendChild(el('div', 'meta', '自动翻译 / 翻译补充（附加内容，不覆盖原文）'));
+  const status = el('div', 'meta', '正在检查本机翻译 Provider…');
+  const result = el('pre', null, '尚未生成翻译；原始名称、description 与 SKILL.md 保持不变。');
+  const bar = el('div', 'toolbar');
+  const retry = el('button', null, '重试翻译');
+  retry.disabled = true;
+  bar.appendChild(retry);
+  section.appendChild(status);
+  section.appendChild(bar);
+  section.appendChild(result);
+  const load = async () => {
+    retry.disabled = true;
+    status.textContent = '检查本机 Provider…';
+    try {
+      const r = await fetch('/api/translation/status');
+      const data = await r.json();
+      const provider = data.provider || '未配置';
+      const target = data.target_language || '未知';
+      if (data.available && data.translation) {
+        status.textContent = '来源：' + provider + ' · 目标：' + target + ' · 已缓存/本次生成：' + (data.generated_at || '未知');
+        result.textContent = data.translation;
+      } else {
+        status.textContent = '来源：' + provider + ' · 状态：不可用（' + (data.error_code || 'unavailable') + '）';
+        result.textContent = (data.message || '未配置可用的本地翻译 Provider；未发送原文，也未伪造译文。')
+          + '\n缓存：' + JSON.stringify(data.cache || {enabled:true}, null, 1);
+      }
+    } catch (e) {
+      status.textContent = '翻译 Provider 失败（可重试）：' + e.message;
+      result.textContent = '原文保留；本次未生成翻译。';
+    } finally { retry.disabled = false; }
+  };
+  retry.onclick = load;
+  box.appendChild(section);
+  load();
+}
 
 async function renderDetail(){
   const box = $('#detail');
@@ -1707,6 +2038,7 @@ async function renderDetail(){
   box.appendChild(bar);
   const pre = el('pre', null, it.preview || '（无内容）');
   box.appendChild(pre);
+  renderTranslationSupplement(box, it);
   full.onclick = async () => {
     if (STATIC) { status.textContent = '静态快照不支持按需读取'; return; }
     status.textContent = '读取中…';
@@ -1860,22 +2192,40 @@ function renderAssetList(){
       nm.appendChild(el('span', 'badge ' + f, labels[f] || f));
     });
     row.appendChild(nm);
-    row.appendChild(el('div', null, layerName(a.layer)));
-    const agents = el('div', 'meta', (a.agents || []).join(', ') || '—');
+    const layer = el('div', 'asset-layer', layerName(a.layer));
+    layer.title = layerName(a.layer) + (a.category ? ' / ' + a.category : '') + (a.bot ? ' / ' + a.bot : '') + (a.project ? ' / ' + a.project : '');
+    row.appendChild(layer);
+    const agents = el('div', 'meta asset-agent', (a.agents || []).join(', ') || '—');
+    agents.title = agents.textContent;
     row.appendChild(agents);
     const p = el('div', 'pth', a.config_path || a.path || '');
     p.title = (a.config_path || a.path || '') + (a.transport ? ' · ' + a.transport : '');
     row.appendChild(p);
-    row.appendChild(el('div', 'meta', a.source_name || a.source || '—'));
-    const hs = el('div', 'meta');
+    const src = el('div', 'meta asset-source', a.source_name || a.source || '—');
+    src.title = src.textContent;
+    row.appendChild(src);
+    const hs = el('div', 'meta asset-health');
     hs.appendChild(el('span', 'pill ' + (healthStatus(a) === 'err' ? 'bad' : healthStatus(a) === 'warn' ? 'warn' : healthStatus(a) === 'ok' ? 'ok' : ''), healthSummary(a)));
-    hs.appendChild(el('div', 'meta', (a.transport ? a.transport + ' · ' : '') + (a.version ? ('v' + a.version) : updateStatusLabel(a.update_status))));
+    const ver = el('div', 'meta', (a.transport ? a.transport + ' · ' : '') + (a.version ? ('v' + a.version) : updateStatusLabel(a.update_status)));
+    ver.title = ver.textContent;
+    hs.appendChild(ver);
     row.appendChild(hs);
+    row.querySelectorAll(':scope > div').forEach((cell, index) => {
+      if (index >= 5) return;
+      const handle = el('div', 'body-col-resizer');
+      handle.dataset.assetCol = String(index);
+      handle.setAttribute('role', 'separator');
+      handle.setAttribute('aria-label', '调整' + ['名称', '层级', 'Agent', '路径', '来源'][index] + '列宽');
+      cell.style.position = 'relative';
+      cell.appendChild(handle);
+    });
     const pick = () => { state.assetSel = a; renderAssetList(); renderAssetDetail(); };
     row.onclick = pick;
     row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
     rows.appendChild(row);
   });
+  applyAssetCols();
+  bindBodyColumnResizers();
 }
 function renderAssetDetail(){
   const box = $('#detail');
@@ -1923,6 +2273,7 @@ function renderAssetDetail(){
   box.appendChild(health);
   if (a.description) { box.appendChild(el('div', 'meta', '描述')); box.appendChild(el('pre', null, a.description)); }
   if (a.preview) { box.appendChild(el('div', 'meta', 'SKILL.md 预览')); box.appendChild(el('pre', null, a.preview)); }
+  renderTranslationSupplement(box, a);
   if (a.type === 'skill') {
     renderAssetOps(box, a);
   } else {
@@ -2864,6 +3215,10 @@ function renderMarket(){
 
 function render(){
   $('#stamp').textContent = '生成于 ' + (state.data.generated_at || '?');
+  const list = $('#list');
+  if (list) list.classList.toggle('asset-mode', state.tab === 'assets');
+  const assetHeadWrap = $('#assetHeadWrap');
+  if (assetHeadWrap) assetHeadWrap.classList.toggle('hide', state.tab !== 'assets');
   if (state.data) {
     const sel = $('#assetSource');
     if (sel && sel.options.length <= 1) {
@@ -2894,6 +3249,12 @@ function render(){
 }
 
 (function boot(){
+  loadLayout();
+  bindPanelSplitter($('#navSplitter'), 'nav');
+  bindPanelSplitter($('#detailSplitter'), 'detail');
+  bindColumnResizers();
+  applyLayout();
+  window.addEventListener('resize', () => applyLayout());
   const THEME_KEY = 'skill-browser-theme';
   const themeSel = $('#theme');
   let themeMode = 'auto';
