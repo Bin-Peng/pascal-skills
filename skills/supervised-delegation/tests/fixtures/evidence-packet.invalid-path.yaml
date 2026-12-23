@@ -11,7 +11,7 @@ task:
 question: "Does the evidence path stay inside the shared slice root?"
 scope:
   environment: "example-test-environment"
-  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
   time_window:
     start: "2026-01-01T10:00:00+07:00"
     end: "2026-01-01T10:10:00+07:00"
@@ -23,7 +23,7 @@ evidence:
   - id: E1
     type: log
     source: "example log query (synthetic fixture)"
-    path: "evidence/S03/other-slice.md"
+    path: "slices/S03/evidence/other-slice.md"
     status: collected
     sample_size: 1
     collected_at: "2026-01-01T10:11:00+07:00"
@@ -40,6 +40,6 @@ uncertainty:
   gaps: ["No valid evidence was found."]
   biases: []
   uncovered: []
-next_step: "Write evidence under evidence/S02/ only."
+next_step: "Write evidence under slices/S02/evidence/ only."
 stop_reason: blocked
 wait_reason: null

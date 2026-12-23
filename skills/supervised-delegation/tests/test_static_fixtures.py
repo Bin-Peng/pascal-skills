@@ -28,6 +28,12 @@ class ArchiveContractTests(unittest.TestCase):
 
     def test_builtin_templates_validate_offline(self):
         self.assertEqual(validate_builtin_templates(SKILL_DIR), [])
+        packet_text = (SKILL_DIR / "templates" / "evidence-packet.yaml").read_text(encoding="utf-8")
+        self.assertIn("slices/S02/evidence/", packet_text)
+        self.assertNotIn("evidence/S02/", packet_text)
+        spec_text = (SKILL_DIR / "templates" / "worker-spec.yaml").read_text(encoding="utf-8")
+        self.assertIn("shared task_root", spec_text)
+        self.assertNotIn("shared evidence root", spec_text)
 
     def test_simple_task_boundary_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -37,6 +43,37 @@ class ArchiveContractTests(unittest.TestCase):
         self.assertIn("无需根据中间证据改变方向", text)
         self.assertIn("不创建 Investigation State", text)
         self.assertIn("不用本 Skill", text)
+
+    def test_task_root_layout_is_explicit(self):
+        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("tasks/<project>/<task>/", text)
+        self.assertIn("task/<", text)
+        self.assertIn("_stable", text)
+        self.assertIn("slices/<slice-id>/evidence/", text)
+        self.assertIn("workers/<worker-id>/", text)
+        self.assertIn("investigation_id", text)
+        self.assertIn("逻辑任务 ID", text)
+        self.assertIn("项目源码/repos 默认只读", text)
+        self.assertIn("可回读", text)
+        self.assertIn("任务实例", text)
+        coordinator = (SKILL_DIR / "references" / "coordinator-protocol.md").read_text(encoding="utf-8")
+        self.assertIn("任务目录不是公共 Skill 目录", coordinator)
+        self.assertIn("不要求所有任务创建全部空文件/目录", coordinator)
+        for name in ("index.md", "status.md", "summary.md", "handoff.md", "evidence.json", "queries/", "results/", "reports/", "evidence/"):
+            self.assertIn(name, coordinator)
+        self.assertIn("workers/<worker-id>/receipts/", coordinator)
+        self.assertIn("dispatch/w*_spec.md", coordinator)
+        self.assertIn("dispatch/launch.sh", coordinator)
+        self.assertIn("dispatch/receipts/", coordinator)
+        self.assertIn("scope.task_root", coordinator)
+        self.assertIn("evidence_root", coordinator)
+        worker = (SKILL_DIR / "references" / "worker-contract.md").read_text(encoding="utf-8")
+        self.assertIn("slices/<slice-id>/evidence/", worker)
+        self.assertIn("历史兼容", worker)
+        self.assertIn("项目源码/repos 默认只读", worker)
+        orca = (SKILL_DIR / "references" / "orca-integration.md").read_text(encoding="utf-8")
+        self.assertIn("slices/<slice-id>/", orca)
+        self.assertIn("workers/<worker-id>/", orca)
 
     def test_challenge_is_not_every_round_and_has_three_outcomes(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -87,6 +124,18 @@ class WorkerSpecFixtureTests(unittest.TestCase):
         errors = validate_worker_spec(document)
         self.assertTrue(any("explicit offset" in item for item in errors), errors)
 
+    def test_worker_spec_rejects_invalid_task_root(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.valid.yaml")
+        for root, message in (
+            ("/absolute/workspace/task/example-task", "legacy task/<task>"),
+            ("/absolute/.agents/skills/general/tasks/example-project/example-task", "skills directory"),
+            ("/absolute/workspace/tasks/example-project/../other-task", "must not contain '..'"),
+        ):
+            with self.subTest(root=root):
+                document["scope"]["task_root"] = root
+                errors = validate_worker_spec(document)
+                self.assertTrue(any(message in item for item in errors), errors)
+
 
 class EvidencePacketFixtureTests(unittest.TestCase):
     def test_valid_supports_packet(self):
@@ -125,13 +174,79 @@ class EvidencePacketFixtureTests(unittest.TestCase):
     def test_cross_slice_evidence_path_is_rejected(self):
         document = load_yaml_file(FIXTURES / "evidence-packet.invalid-path.yaml")
         errors = validate_evidence_packet(document)
-        self.assertTrue(any("must live under evidence/S02/" in item for item in errors), errors)
+        self.assertTrue(any("slices/S02/evidence/" in item for item in errors), errors)
 
-    def test_public_skill_or_parent_escape_evidence_root_is_rejected(self):
+    def test_public_skill_or_parent_escape_task_root_is_rejected(self):
         document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
-        document["scope"]["evidence_root"] = "/tmp/../.agents/skills/general/supervised-delegation"
+        document["scope"]["task_root"] = "/tmp/../.agents/skills/general/supervised-delegation"
         errors = validate_evidence_packet(document)
-        self.assertTrue(any("evidence_root" in item for item in errors), errors)
+        self.assertTrue(any("task_root" in item for item in errors), errors)
+
+    def test_task_root_accepts_project_and_stable_fallback(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        for root in (
+            "/absolute/workspace/tasks/example-project/example-task",
+            "/absolute/workspace/tasks/_stable/example-task",
+        ):
+            with self.subTest(root=root):
+                document["scope"]["task_root"] = root
+                self.assertEqual(validate_evidence_packet(document), [])
+
+    def test_task_root_rejects_legacy_task_and_missing_project(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        for root, message in (
+            ("/absolute/workspace/task/example-task", "legacy task/<task>"),
+            ("/absolute/workspace/tasks/example-task", "include both project and task"),
+        ):
+            with self.subTest(root=root):
+                document["scope"]["task_root"] = root
+                errors = validate_evidence_packet(document)
+                self.assertTrue(any(message in item for item in errors), errors)
+
+    def test_task_root_rejects_private_or_public_skill_directories(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        for root in (
+            "/Users/example/.orca/bots/ai/skills/supervised-delegation/tasks/_stable/example-task",
+            "/absolute/.agents/skills/general/tasks/example-project/example-task",
+        ):
+            with self.subTest(root=root):
+                document["scope"]["task_root"] = root
+                errors = validate_evidence_packet(document)
+                self.assertTrue(any("skills directory" in item for item in errors), errors)
+
+    def test_task_root_rejects_parent_escape(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["scope"]["task_root"] = "/absolute/workspace/tasks/../escape/example-task"
+        errors = validate_evidence_packet(document)
+        self.assertTrue(any("must not contain '..'" in item for item in errors), errors)
+
+    def test_legacy_evidence_root_alias_still_validates(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["scope"]["evidence_root"] = document["scope"].pop("task_root")
+        self.assertEqual(validate_evidence_packet(document), [])
+
+    def test_evidence_path_parent_escape_is_rejected(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["evidence"][0]["path"] = "slices/S02/evidence/../../evil.md"
+        errors = validate_evidence_packet(document)
+        self.assertTrue(any("must not escape the task root" in item for item in errors), errors)
+
+    def test_evidence_path_directory_prefix_is_rejected(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["evidence"][0]["path"] = "slices/S02/evidence/"
+        errors = validate_evidence_packet(document)
+        self.assertTrue(any("must name a file under" in item for item in errors), errors)
+
+    def test_task_root_and_evidence_root_must_not_disagree(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["scope"]["evidence_root"] = "/absolute/workspace/tasks/example-project/other-task"
+        errors = validate_evidence_packet(document)
+        self.assertTrue(any("must not disagree" in item for item in errors), errors)
+
+    def test_legacy_evidence_slice_path_is_still_accepted(self):
+        document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
+        document["evidence"][0]["path"] = "evidence/S02/gateway-timeout-summary.md"
+        self.assertEqual(validate_evidence_packet(document), [])
 
     def test_stop_or_wait_reason_required(self):
         document = load_yaml_file(FIXTURES / "evidence-packet.valid.yaml")
@@ -205,6 +320,14 @@ class InvestigationStateFixtureTests(unittest.TestCase):
         with self.assertRaises(FixtureError):
             from fixture_validate import _YamlSubsetParser
             _YamlSubsetParser("a:\n\tb: 1\n").parse()
+
+    def test_state_task_root_supports_stable_and_rejects_escape(self):
+        document = load_yaml_file(FIXTURES / "investigation-state.valid.yaml")
+        document["scope"]["task_root"] = "/absolute/workspace/tasks/_stable/example-task"
+        self.assertEqual(validate_investigation_state(document), [])
+        document["scope"]["task_root"] = "/absolute/workspace/tasks/../escape/example-task"
+        errors = validate_investigation_state(document)
+        self.assertTrue(any("must not contain '..'" in item for item in errors), errors)
 
 
 if __name__ == "__main__":

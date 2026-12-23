@@ -11,7 +11,7 @@ acceptance:
 scope:
   environment: "example-test-environment"
   workspace: "path:<project-workspace>"
-  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
   permissions: read_only
   out_of_scope: [production_change, data_write]
 budget:

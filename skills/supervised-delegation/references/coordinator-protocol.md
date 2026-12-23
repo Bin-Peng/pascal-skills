@@ -14,31 +14,61 @@ Bot 是协调者、目标所有者和最终验收者；Harness 是当前切片�
 
 ## 2. 单一协调者与单一写入者
 
-- **Bot 是 Investigation State 的唯一写入者**。Bot 写 `state.yaml`、`decisions.jsonl`、`operations/`；Harness 只写自己的 `evidence/<slice-id>/` 并提交 Evidence Packet。
-- 一个调查目录只有一个协调者；同一调查若由另一个 Bot 接手，先确认原协调者已停止处理该 Run，再转移所有权。禁止同一 Run 有两个协调者同时派工。
-- 一个协调会话同一时间绑定一个持久 Run，关联一个 `investigation_id`。需要并行多个独立调查时，各自开独立协调会话并绑定各自 Run，不在同一协调会话中来回切换。
+- **Bot 是 Investigation State 的唯一写入者**。Bot 写 `state.yaml`、`decisions.jsonl`、`operations/` 及 `workers/<worker-id>/` 下的 spec、report 与 receipts 归档；Harness 只写自己的切片证据目录（推荐 `slices/<slice-id>/evidence/`，历史布局见 `evidence/<slice-id>/`）并提交本切片 Evidence Packet。
+- 一个任务目录只有一个协调者；同一任务若由另一个 Bot 接手，先确认原协调者已停止处理该 Run，再转移所有权。禁止同一 Run 有两个协调者同时派工。
+- 一个协调会话同一时间绑定一个持久 Run，关联一个 `investigation_id`（协议的任务逻辑 ID）。需要并行多个独立任务时，各自开独立协调会话并绑定各自 Run，不在同一协调会话中来回切换。
 - Orca 原生 Run/Task/Dispatch 是执行事实的权威来源；`state.yaml` 是 Bot 的业务决策记录，不另造调度系统，也不手工篡改 Orca 完成状态。
 
-## 3. 调查目录
+## 3. 任务目录（Task Root）
 
-Bot 在派工前确定并下发一个绝对共享调查根；同机试点可选 `~/.orca/bots/<bot>/investigations/<investigation-id>/`，或项目工作区中被 `.gitignore` 排除的目录。不得放在公共 Skill 目录或会被提交的仓库文件；含敏感数据时不写入公开 Git。
+Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<project>/<task>/`；没有项目归属时使用 `tasks/_stable/<task>/`。`task/<...>` 仅是历史/临时兼容路径，不作为推荐规范。任务目录不是公共 Skill 目录；项目根可被 Git 管理，但运行证据按项目规则决定是否纳入 Git，敏感/运行态证据放 `.gitignore` 排除目录。任务根不得位于公共 Skill 目录或 `..` 逃逸路径。
 
 ```text
-<investigation-root>/
-  state.yaml
-  decisions.jsonl
-  events/
-  operations/
-  evidence/<slice-id>/
-  final.md
+<task-root>/                       # tasks/<project>/<task>/ 或 tasks/_stable/<task>/
+  index.md                         # 任务入口（需要时）
+  status.md | summary.md           # 进度/总结（按任务需要，可用其一）
+  diagnosis.md                     # 诊断结论（排查类任务按需）
+  handoff.md                       # 交接上下文（按需）
+  evidence.json                    # 机器可读证据索引（按需）
+  queries/                         # 查询/SQL 等输入（按需）
+  results/                         # 原始结果（按需）
+  reports/                         # 面向人的报告（按需）
+  evidence/                        # 公共证据聚合/索引（按需）
+  state.yaml                       # Bot 的业务状态（监督式任务需要）
+  decisions.jsonl                  # Bot 的追加式决策记录（按需）
+  events/                          # 事件或可重建元数据（按需）
+  operations/                      # 操作意图与回执（按需）
+  slices/<slice-id>/               # 按切片组织的证据包与交付（推荐，按需创建）
+    evidence/                      # Worker 只写本切片：报告、样本、查询结果
+    evidence-packet.yaml           # 本切片 Evidence Packet（Worker 提交，Bot 归档）
+    worker-spec.yaml               # 可选：该切片 spec 的只读副本（Bot 写）
+    report.md                      # 可选：切片摘要（Bot 汇总或引用 worker 报告）
+  workers/<worker-id>/             # 按 worker 组织的运行材料（Bot 写，按需创建）
+    spec.yaml                      # 该 worker 的权威 spec/派工契约
+    report.md                      # 该 worker 的报告归档
+    receipts/                      # 启动、ACK、停止、完成等回执
+  final.md                         # 收口后由 Bot 写入的最终交付与未验项
 ```
 
+- 上面是**按需创建的推荐结构，不要求所有任务创建全部空文件/目录**；简单任务可以只有任务入口和必要证据，多 worker 任务再展开 `slices/` 与 `workers/`。既有项目工作区常见的 `index.md`、`summary.md`/`status.md`、`diagnosis.md`、`handoff.md`、`evidence.json`、`queries/`、`results/`、`reports/`、`evidence/` 可直接复用。
+- 历史多 worker 任务可能使用 `dispatch/w*_spec.md`、`dispatch/launch.sh`、`dispatch/receipts/`；这是仅用于旧任务的可选兼容层，不是新任务强制结构，也不要求或硬编码某个项目专属的启动脚本。
 - `state.yaml`：Bot 的业务状态，采用 `../templates/investigation-state.yaml` 的结构。
 - `decisions.jsonl`：追加式决策与改向记录，不覆盖旧记录。
 - `events/`：事件或可重建的消息元数据。
 - `operations/`：派工、改指令、恢复等操作意图与实际回执。
-- `evidence/<slice-id>/`：Worker 独立证据目录；不同切片不互写。
-- `final.md`：收口后由 Bot 写入的最终交付与未验项。
+- `slices/<slice-id>/`：切片级工作区。`evidence-packet.yaml` 是本切片 Evidence Packet；`worker-spec.yaml` 是可选的只读 spec 副本；`report.md` 是切片摘要；`evidence/` 仅供 Worker 写本切片原始证据。不同 `slice_id` 不互写。历史项目使用 `evidence/<slice-id>/` 时，可保留该布局并由 Evidence Packet 的 `evidence/<slice-id>/...` 相对路径引用。
+- `workers/<worker-id>/`：Worker 级运行材料，由 Bot 写入。`spec.yaml` 是该 worker 的权威派工契约，`report.md` 是报告归档，`receipts/` 存放启动、ACK、停止、完成等原始回执；`state.yaml` 的 `receipt_ref` 可指向 `workers/<worker-id>/receipts/...` 或任务根 `operations/...`。一个 slice 可对应多个 worker，因此 `slices/` 与 `workers/` 是独立维度。
+- **字段兼容**：Evidence Packet 的 `investigation_id` 保留为任务根对应的逻辑任务 ID（沿用 `inv-<slug>` 格式），不是 Orca 的 `task.task_id`；`scope.task_root` 是正式路径字段，历史 `scope.evidence_root` 读取时视为其别名，同时出现时必须一致。
+
+| 产物 | 推荐位置 | 写入/归档者 |
+| --- | --- | --- |
+| 切片原始证据 | `slices/<slice-id>/evidence/` | Worker（仅本切片；历史可用 `evidence/<slice-id>/`） |
+| Evidence Packet | `slices/<slice-id>/evidence-packet.yaml` | Worker 提交，Bot 归档 |
+| Worker Spec | `workers/<worker-id>/spec.yaml`（可选只读副本到 `slices/<slice-id>/worker-spec.yaml`） | Bot |
+| 切片/Worker 报告 | `workers/<worker-id>/report.md` 或 `slices/<slice-id>/report.md` | Worker 提交，Bot 归档 |
+| 操作回执 | `workers/<worker-id>/receipts/` 或 `operations/` | Bot 保存原始回执 |
+
+- `final.md`：收口后由 Bot 写入的最终交付与未验项；已有 `reports/` 惯例时，可由 `reports/final.md` 作为面向人的最终报告。
 
 ## 4. Investigation State 与持久化
 
@@ -46,7 +76,7 @@ Bot 在派工前确定并下发一个绝对共享调查根；同机试点可选 
 
 写状态时必须遵守：
 
-1. 每个事件处理周期先读最新 `state.yaml`；在调用外部派工或改指令前，先在 `operations/` 记录操作意图（`operation_id`、预期 `revision`、目标 Task/Dispatch、指令版本、摘要）。
+1. 每个事件处理周期先读最新 `state.yaml`；在调用外部派工或改指令前，先在 `operations/`（或 `workers/<worker-id>/receipts/` 对应的操作记录中）记录操作意图（`operation_id`、预期 `revision`、目标 Task/Dispatch、指令版本、摘要）。
 2. 调用 Orca 后保存实际回执和 request ID（如果运行时提供）；拿到结果后才更新 Worker 引用与 `next_action`，并递增 `revision`。
 3. `state.yaml` 用同文件系统临时文件 + `rename` 原子替换；`decisions.jsonl` 追加写入。重复事件按可靠消息 ID 或稳定 `packet_id` 去重，`processed_events` 不重复。
 4. Orca 邮件消费与自定义状态写入不是原子事务。若消费后崩溃，必须通过 Run/Task/Dispatch 清单、已存证据、未确认操作和版本支持的消息检查方式核对，不能宣称 exactly-once；恢复后不盲目重派。
@@ -62,7 +92,7 @@ Bot 在派工前确定并下发一个绝对共享调查根；同机试点可选 
 2. **选择下一切片**：优先缩小关键证据缺口；在并发预算内可同时派发独立切片，有依赖的证据顺序执行。
 3. **派工**：创建 Task 并采用版本匹配的监督式 dispatch；保存实际 Run/Task/Dispatch ID、指令版本、回执和检查点时间。`worker_done` 是新任务/后续任务，不是复用旧完成事件。
 4. **等待事件**：派工后 Bot 结束本轮模型执行，等待 Orca 的报告、提问或停止通知唤醒；结束 turn 不等于结束调查。收到 inbox 提示时按运行时指南排空当前可处理消息。
-5. **核验与重规划**：关键证据到达即可重规划，不必等所有 Worker 完成；读取证据路径、样本量、时间口径和复现步骤，更新事实/假设/缺口。没有新有效证据时不要重复同一查询。
+5. **核验与重规划**：关键证据到达即可重规划，不必等所有 Worker 完成；回读证据，核对路径、样本量、时间口径、复现步骤以及任务实例、分区/日期、时间范围和环境等任务标识，再更新事实/假设/缺口。没有新有效证据时不要重复同一查询。
 6. **收口**：验收通过、预算耗尽、不可恢复阻塞或用户取消时进入收口，按第 9 节处理。
 
 事件与 CLI 的职责边界见 `orca-integration.md`：
@@ -120,7 +150,7 @@ Bot 写回状态的规则：
 
 必须区分**执行完成、证据得到、用户目标达成**。
 
-1. 覆盖验收标准中的关键问题；关键路径有可读证据、正确口径和明确时间窗；关键因果结论有必要的反证或独立复核。
+1. 覆盖验收标准中的关键问题；关键路径有可回读证据、正确口径、明确时间窗和一致的任务标识；关键因果结论有必要的反证或独立复核。
 2. 每个关键缺口标明已解决、可接受地降级还是阻止结论；没有证据就写未确认，不把查询失败写成空结果。
 3. 没有未确认的关键指令、影响验收的待处理事件或无主 Task；对仍在运行的 Worker 决定继续、取消或移交，并验证实际状态。
 4. 汇总事实、假设、反证、替代解释、限制和下一步；可以保留“最可能原因”，但不能标作已证实。

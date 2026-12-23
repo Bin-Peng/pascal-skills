@@ -11,7 +11,7 @@ task:
 question: "Can the available logs establish whether the upstream timeout preceded connection-pool waiting?"
 scope:
   environment: "example-test-environment"
-  evidence_root: "/absolute/shared/investigations/inv-example-001"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
   time_window:
     start: "2026-01-01T10:00:00+07:00"
     end: "2026-01-01T10:10:00+07:00"
@@ -23,7 +23,7 @@ evidence:
   - id: E1
     type: log
     source: "example gateway log query (synthetic fixture)"
-    path: "evidence/S04/gateway-errors.md"
+    path: "slices/S04/evidence/gateway-errors.md"
     status: failed
     sample_size: 0
     collected_at: "2026-01-01T10:11:00+07:00"
