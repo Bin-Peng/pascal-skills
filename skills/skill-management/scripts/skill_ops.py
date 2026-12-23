@@ -48,6 +48,7 @@ OPERATION_ACTIONS = ("install", "update", "uninstall", "enable", "disable", "rol
 WRITABLE_ASSET_TYPES = ("skill",)
 
 _LOCK = threading.RLock()
+_EXEC_LOCK = threading.RLock()
 _OPS: dict[str, dict] = {}
 
 _SENSITIVE_BASENAMES = {
@@ -123,7 +124,92 @@ def _safe_log(text: Any) -> str:
         value,
         flags=re.IGNORECASE,
     )
+    value = re.sub(
+        r"(?i)\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*[^\s,;]+",
+        r"\1=[redacted]",
+        value,
+    )
     return value
+
+
+def _sanitize_error_text(text: Any) -> str:
+    return _safe_log(text)
+
+
+def _absent_target(spec: dict, name: str) -> dict:
+    """Resolve an install target without requiring the layer root to exist yet."""
+    name = market._valid_name(name)
+    layer = spec.get("layer")
+    if layer == "public":
+        category = spec.get("category")
+        if category not in market.CATEGORIES:
+            raise market.ValidationError(f"公共池分类必须是 {', '.join(market.CATEGORIES)} 之一")
+        if not market.POOL.is_dir() or market.POOL.is_symlink():
+            raise market.ForbiddenError(f"公共池不存在或为软链：{market.POOL}")
+        pool_real = market.POOL.resolve(strict=True)
+        cat = market.POOL / category
+        if cat.is_symlink():
+            raise market.ForbiddenError(f"分类目录是软链：{cat}")
+        if cat.exists():
+            return market.validate_target({"layer": "public", "category": category}, name, must_exist=False, create_root=False)
+        return {
+            "layer": "public",
+            "category": category,
+            "name": name,
+            "root": str(pool_real / category),
+            "path": str(pool_real / category / name),
+            "exists": False,
+        }
+    if layer == "bot":
+        return market.validate_target({"layer": "bot", "bot": spec.get("bot")}, name, must_exist=False, create_root=False)
+    if layer == "project":
+        project = market._project_real(str(spec.get("project") or ""), create=False)
+        agents = project / ".agents"
+        skills = agents / "skills"
+        if agents.is_symlink() or skills.is_symlink():
+            raise market.ForbiddenError(f"项目 .agents/skills 含软链，拒绝写入：{skills}")
+        if skills.exists():
+            if not skills.is_dir() or not agents.is_dir():
+                raise market.ValidationError(f"项目 skills 不是目录：{skills}")
+            skills_real = skills.resolve(strict=True)
+            if skills_real.parent != agents.resolve(strict=True) or skills_real.name != "skills":
+                raise market.ForbiddenError(f"项目 skills realpath 越界：{skills_real}")
+            root = skills_real
+        else:
+            if agents.exists() and not agents.is_dir():
+                raise market.ValidationError(f"项目 .agents 不是目录：{agents}")
+            root = project / ".agents" / "skills"
+        candidate = root / name
+        if candidate.is_symlink():
+            raise market.ForbiddenError(f"目标是软链，拒绝写入/删除：{candidate}")
+        if candidate.exists() and not candidate.is_dir():
+            raise market.ValidationError(f"目标已存在且不是目录：{candidate}")
+        exists = candidate.exists()
+        real = candidate.resolve(strict=True) if exists else candidate
+        if exists:
+            rel = real.relative_to(project).parts
+            if len(rel) != 3 or rel[0] != ".agents" or rel[1] != "skills" or rel[2] != name:
+                raise market.ForbiddenError(f"项目只允许 .agents/skills/<name>：{real}")
+        return {
+            "layer": "project",
+            "project": str(project),
+            "name": name,
+            "root": str(root),
+            "path": str(real),
+            "exists": exists,
+        }
+    raise market.ValidationError("目标层级必须是 public / bot / project 之一")
+
+
+def _install_target(spec: dict, name: str) -> dict:
+    try:
+        return market.validate_target(spec, name, must_exist=False, create_root=False)
+    except market.NotFoundError:
+        return _absent_target(spec, name)
+    except market.ValidationError:
+        if spec.get("layer") in ("public", "project"):
+            return _absent_target(spec, name)
+        raise
 
 
 def _clean_url(raw: Any) -> dict:
@@ -163,6 +249,7 @@ def _normalize_source(source: Any) -> dict:
         "path",
         "name",
         "install_cmd",
+        "label",
     ):
         value = source.get(key)
         if isinstance(value, (str, int)) and str(value).strip():
@@ -197,6 +284,10 @@ def _is_sensitive_rel(rel: str) -> bool:
     if base in _SENSITIVE_BASENAMES:
         return True
     if base.startswith(".env.") or base.startswith("credentials"):
+        return True
+    if base.startswith(".vmrc") or base in (".secret", ".secrets", "auth", "auth.conf"):
+        return True
+    if base.endswith((".secret", ".secrets", ".cred", ".creds", ".token", "-token", "_token")):
         return True
     if base.endswith(_SENSITIVE_SUFFIXES):
         return True
@@ -294,16 +385,6 @@ def _action(payload: dict) -> str:
     return action
 
 
-def _is_local_git_repo(repo_path: str) -> bool:
-    raw = str(repo_path or "").strip()
-    if not raw:
-        return False
-    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw) or raw.startswith("git@"):
-        return False
-    p = Path(os.path.expanduser(raw))
-    return p.is_absolute() and p.is_dir() and (p / ".git").exists()
-
-
 def _run_git(args: list[str], repo: Path, timeout: int = 30) -> subprocess.CompletedProcess:
     git = shutil.which("git") or "/usr/bin/git"
     if not Path(git).exists():
@@ -320,7 +401,7 @@ def _run_git(args: list[str], repo: Path, timeout: int = 30) -> subprocess.Compl
     )
 
 
-def _read_local_source(path_value: Any) -> dict:
+def _read_local_source(path_value: Any, *, label: str | None = None) -> dict:
     raw = str(path_value or "").strip()
     if not raw:
         raise market.ValidationError("缺少本地源路径")
@@ -337,6 +418,9 @@ def _read_local_source(path_value: Any) -> dict:
     forbidden_roots = {Path("/"), market.HOME.resolve(strict=True)}
     if real in forbidden_roots:
         raise market.ForbiddenError(f"拒绝把该路径当作 Skill 源：{real}")
+    for part in real.parts:
+        if part.lower() in _SENSITIVE_DIR_NAMES:
+            raise market.ForbiddenError(f"拒绝从敏感目录读取 Skill 源：{real}")
     files: list[dict] = []
     total = 0
     try:
@@ -383,11 +467,11 @@ def _read_local_source(path_value: Any) -> dict:
         "files": validated,
         "tree_hash": tree_hash,
         "total_size": size,
-        "source": {"type": "local_path", "path": str(real), "name": name},
+        "source": {"type": "local_path", "path": str(real), "name": name, **({"label": label} if label else {})},
     }
 
 
-def _read_git_source(repo_value: Any, subpath_value: Any, ref_value: Any) -> dict:
+def _read_git_source(repo_value: Any, subpath_value: Any, ref_value: Any, *, label: str | None = None) -> dict:
     raw = str(repo_value or "").strip()
     if not raw:
         raise market.ValidationError("缺少 Git 仓库路径")
@@ -401,6 +485,9 @@ def _read_git_source(repo_value: Any, subpath_value: Any, ref_value: Any) -> dic
     if not raw_repo.is_dir():
         raise market.NotFoundError(f"Git 仓库不存在或不是目录：{raw_repo}")
     repo = raw_repo.resolve(strict=True)
+    for part in repo.parts:
+        if part.lower() in _SENSITIVE_DIR_NAMES and part.lower() != ".git":
+            raise market.ForbiddenError(f"拒绝从敏感目录读取 Git 来源：{repo}")
     if not (repo / ".git").exists():
         raise market.ValidationError(f"目录不是 Git 仓库：{repo}")
 
@@ -479,6 +566,7 @@ def _read_git_source(repo_value: Any, subpath_value: Any, ref_value: Any) -> dic
         "ref": ref,
         "commit": commit,
         "name": name,
+        **({"label": label} if label else {}),
     }
     return {
         "type": "git",
@@ -521,6 +609,7 @@ def _read_marketplace_source(provider: str, repo: str | None, skill_id: str, ref
         "commit": content.get("commit"),
         "ref": content.get("ref"),
         "name": name,
+        "label": _clean(content.get("install_cmd"), 200) or None,
     }
     return {
         "type": "marketplace",
@@ -551,13 +640,18 @@ def _source_spec_from_payload(payload: dict, fallback_entry: dict | None = None)
         }
     kind = _clean(source.get("type") or payload.get("source_type"), 40).lower()
     if kind in ("local", "local_path", "path") or payload.get("local_path") or payload.get("source_path"):
-        return {"type": "local_path", "path": payload.get("local_path") or payload.get("source_path") or source.get("path")}
+        return {
+            "type": "local_path",
+            "path": payload.get("local_path") or payload.get("source_path") or source.get("path"),
+            "label": source.get("label"),
+        }
     if kind in ("git", "local_git") or payload.get("git_repo") or payload.get("git_path"):
         return {
             "type": "git",
             "repo": payload.get("git_repo") or payload.get("git_path") or source.get("repo_path") or source.get("repo"),
             "subpath": payload.get("git_subpath") or source.get("subpath"),
             "ref": payload.get("git_ref") or source.get("ref") or "HEAD",
+            "label": source.get("label"),
         }
     if fallback_entry:
         entry_source = fallback_entry.get("source") if isinstance(fallback_entry.get("source"), dict) else {}
@@ -583,9 +677,9 @@ def _source_spec_from_payload(payload: dict, fallback_entry: dict | None = None)
 def _read_source(payload: dict, fallback_entry: dict | None = None) -> dict:
     spec = _source_spec_from_payload(payload, fallback_entry=fallback_entry)
     if spec.get("type") == "local_path":
-        return _read_local_source(spec.get("path"))
+        return _read_local_source(spec.get("path"), label=_clean(spec.get("label") or payload.get("source_label"), 200) or None)
     if spec.get("type") == "git":
-        return _read_git_source(spec.get("repo"), spec.get("subpath"), spec.get("ref"))
+        return _read_git_source(spec.get("repo"), spec.get("subpath"), spec.get("ref"), label=_clean(spec.get("label") or payload.get("source_label"), 200) or None)
     if spec.get("provider"):
         return _read_marketplace_source(spec["provider"], spec.get("repo"), spec.get("skill_id") or "", refresh=bool(payload.get("refresh")))
     raise market.ValidationError("无法识别的来源")
@@ -594,7 +688,18 @@ def _read_source(payload: dict, fallback_entry: dict | None = None) -> dict:
 def _resolve_existing_target(payload: dict) -> dict:
     target_spec = payload.get("target") if isinstance(payload.get("target"), dict) else None
     key = payload.get("key") or payload.get("path") or payload.get("target_path")
+    if target_spec and target_spec.get("path"):
+        key = target_spec["path"]
     if target_spec:
+        if key:
+            real, target = market._resolve_by_key(str(key))
+            target["path"] = str(real)
+            for field in ("layer", "category", "bot", "project"):
+                if target_spec.get(field) and target_spec.get(field) != target.get(field):
+                    raise market.ForbiddenError("target 与 key 指向不一致，拒绝操作")
+            if target_spec.get("name") and str(target_spec.get("name")) != target.get("name"):
+                raise market.ForbiddenError("target.name 与 key 指向不一致，拒绝操作")
+            return target
         name = _clean(target_spec.get("name") or payload.get("name"), 120)
         if not name:
             raise market.ValidationError("target 缺少 name")
@@ -644,6 +749,18 @@ def _scan_target_tree(path: Path) -> dict:
     }
 
 
+def _target_matches(path: Path, expected: dict) -> bool:
+    try:
+        current = _scan_target_tree(path)
+    except market.MarketError:
+        return False
+    if current["exists"] != bool(expected.get("exists")):
+        return False
+    if not current["exists"]:
+        return True
+    return current.get("tree_hash") == expected.get("tree_hash")
+
+
 def _file_map(files: list[dict]) -> dict[str, dict]:
     return {item["path"]: item for item in files if isinstance(item, dict) and item.get("path")}
 
@@ -690,15 +807,25 @@ def _public_plan(plan: dict) -> dict:
 
 
 def _public_record(record: dict) -> dict:
-    return {key: value for key, value in record.items() if not key.startswith("_")}
+    out = {key: value for key, value in record.items() if not key.startswith("_")}
+    if isinstance(out.get("source"), dict):
+        out["source"] = _normalize_source(out["source"])
+    if out.get("error"):
+        out["error"] = _sanitize_error_text(out["error"])
+    if isinstance(out.get("log"), list):
+        out["log"] = [_safe_log(item) for item in out["log"]]
+    return out
 
 
 def _unsupported_plan(payload: dict, asset_type: str, action: str, reason: str) -> dict:
     preview_target = None
     try:
         target_spec = payload.get("target") if isinstance(payload.get("target"), dict) else None
-        if target_spec and target_spec.get("name"):
-            target = market.validate_target(target_spec, str(target_spec["name"]), must_exist=False, create_root=False)
+        if target_spec and (target_spec.get("name") or target_spec.get("path")):
+            if target_spec.get("path"):
+                _, target = market._resolve_by_key(str(target_spec["path"]))
+            else:
+                target = _install_target(target_spec, str(target_spec["name"]))
             preview_target = {
                 "layer": target.get("layer"),
                 "category": target.get("category"),
@@ -787,6 +914,12 @@ def capabilities() -> dict:
 
 def _compute_install(payload: dict) -> dict:
     target_spec = payload.get("target") if isinstance(payload.get("target"), dict) else {}
+    if target_spec.get("path"):
+        try:
+            _, resolved = market._resolve_by_key(str(target_spec["path"]))
+            target_spec = {**_target_spec(resolved), "name": resolved["name"]}
+        except market.NotFoundError:
+            raise
     if not target_spec:
         raise market.ValidationError("安装需要 target（layer/category/bot/project）")
     explicit_name = _clean(payload.get("name") or target_spec.get("name"), 120)
@@ -798,7 +931,7 @@ def _compute_install(payload: dict) -> dict:
         raise market.ValidationError(f"目标名 {explicit_name!r} 与来源 SKILL.md name {source_data['name']!r} 不一致")
     target_spec = dict(target_spec)
     target_spec["name"] = name
-    target = market.validate_target(target_spec, name, must_exist=False, create_root=False)
+    target = _install_target(target_spec, name)
     target_path = Path(target["path"])
     before = _scan_target_tree(target_path)
     if before["exists"] and not bool(payload.get("overwrite", False)):
@@ -806,6 +939,7 @@ def _compute_install(payload: dict) -> dict:
             f"目标已存在同名 Skill：{target_path}；如确认覆盖（会先备份旧版本）请显式传 overwrite=true"
         )
     validated, tree_hash, total_size = _validate_content_files(source_data["files"], name)
+    changes = _compare_files(before.get("files", []), validated)
     after = {"exists": True, "tree_hash": tree_hash, "file_count": len(validated), "total_size": total_size}
     source = _normalize_source(source_data["source"])
     warnings = []
@@ -813,6 +947,9 @@ def _compute_install(payload: dict) -> dict:
     if before["exists"]:
         warnings.append("目标已存在，确认后将先备份旧版本再原子替换")
         risks.append("overwrite_existing_target")
+        if _has_unconfirmed_local_changes(target_path, before):
+            warnings.append("目标目录存在本地改动或非本工具安装记录；覆盖前会先备份，但确认前请核对差异")
+            risks.append("overwrite_local_changes")
     if source_data.get("type") == "git":
         risks.append("local_git_source")
     if source_data.get("type") == "marketplace":
@@ -833,6 +970,7 @@ def _compute_install(payload: dict) -> dict:
         "source": source,
         "before_tree_hash": before.get("tree_hash"),
         "after_tree_hash": tree_hash,
+        "changes": changes,
         "files": _public_files(validated),
         "file_count": len(validated),
         "total_size": total_size,
@@ -855,7 +993,7 @@ def _compute_install(payload: dict) -> dict:
         "files": _public_files(validated, action="add"),
         "file_count": len(validated),
         "total_size": total_size,
-        "changes": {"added": sorted(item["path"] for item in validated), "modified": [], "removed": [], "same": False},
+        "changes": changes,
         "risks": risks,
         "warnings": warnings,
         "before": {
@@ -872,6 +1010,19 @@ def _compute_install(payload: dict) -> dict:
         },
         "backup": _plan_backup_info(name, before["exists"]),
         "rollback": _plan_rollback_info(before["exists"]),
+        "preview": {
+            "target": core["target"],
+            "source": source,
+            "version": {
+                "commit": source_data.get("commit"),
+                "ref": source_data.get("ref"),
+                "tree_hash": tree_hash,
+            },
+            "changes": changes,
+            "risks": risks,
+            "backup": _plan_backup_info(name, before["exists"]),
+            "rollback": _plan_rollback_info(before["exists"]),
+        },
         "signature": _signature(core),
         "expires_in": int(PLAN_TTL),
         "_request": copy.deepcopy(payload),
@@ -883,13 +1034,37 @@ def _compute_install(payload: dict) -> dict:
     }
 
 
+def _has_unconfirmed_local_changes(target_path: Path, before: dict) -> bool:
+    entry = _index_entry_for_path(target_path)
+    if not isinstance(entry, dict):
+        return True
+    recorded_hash = entry.get("tree_hash")
+    if not recorded_hash and isinstance(entry.get("files"), list) and entry["files"]:
+        try:
+            recorded_hash = market.files_tree_hash(
+                [item for item in entry["files"] if isinstance(item, dict) and item.get("path") and item.get("sha256")]
+            )
+        except (KeyError, TypeError, ValueError):
+            recorded_hash = None
+    return bool(recorded_hash and recorded_hash != before.get("tree_hash"))
+
+
 def _index_entry_for_path(target_path: Path) -> dict | None:
     index = market.load_index()
     entries = index.get("skills") if isinstance(index.get("skills"), dict) else {}
-    for key in (str(target_path), str(target_path.resolve(strict=False))):
-        entry = entries.get(key)
-        if isinstance(entry, dict):
+    candidates = {Path(str(target_path)).resolve(strict=False), Path(str(target_path.resolve(strict=False))).resolve(strict=False)}
+    for key, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        if key in {str(target_path), str(target_path.resolve(strict=False))}:
             return entry
+        recorded = entry.get("path")
+        if isinstance(recorded, str) and recorded:
+            try:
+                if Path(recorded).resolve(strict=False) in candidates:
+                    return entry
+            except OSError:
+                continue
     return None
 
 
@@ -901,7 +1076,18 @@ def _compute_update(payload: dict) -> dict:
     if not before["exists"]:
         raise market.NotFoundError(f"目标不存在：{target_path}")
     entry = _index_entry_for_path(target_path)
-    local_modified = bool(entry and entry.get("tree_hash") and entry.get("tree_hash") != before["tree_hash"])
+    recorded_hash = None
+    if isinstance(entry, dict):
+        if isinstance(entry.get("tree_hash"), str) and entry["tree_hash"]:
+            recorded_hash = entry["tree_hash"]
+        elif isinstance(entry.get("files"), list) and entry["files"]:
+            try:
+                recorded_hash = market.files_tree_hash(
+                    [item for item in entry["files"] if isinstance(item, dict) and item.get("path") and item.get("sha256")]
+                )
+            except (KeyError, TypeError, ValueError):
+                recorded_hash = None
+    local_modified = bool(recorded_hash and recorded_hash != before["tree_hash"])
     source_data = _read_source(payload, fallback_entry=entry)
     source_name = source_data["name"]
     if source_name and source_name != name:
@@ -916,6 +1102,11 @@ def _compute_update(payload: dict) -> dict:
         blocked_reason = "local_modified"
         warnings.append("本地文件与安装记录不一致（本地有改动）；默认拒绝自动覆盖，需显式 allow_local_modified=true")
         risks.append("local_modified")
+    if not recorded_hash:
+        warnings.append("未找到可校验的安装哈希（无法判断本地是否改动）；默认拒绝覆盖，需显式 allow_local_modified=true")
+        risks.append("unknown_local_baseline")
+        if not bool(payload.get("allow_local_modified", False)):
+            blocked_reason = blocked_reason or "unknown_local_baseline"
     if changes["same"]:
         blocked_reason = blocked_reason or "already_up_to_date"
         warnings.append("来源内容与当前本机副本一致，无需更新")
@@ -978,6 +1169,20 @@ def _compute_update(payload: dict) -> dict:
         },
         "backup": _plan_backup_info(name, True),
         "rollback": _plan_rollback_info(True),
+        "preview": {
+            "target": core["target"],
+            "source": source,
+            "version": {
+                "commit": source_data.get("commit"),
+                "ref": source_data.get("ref"),
+                "tree_hash": tree_hash,
+                "previous_commit": entry.get("commit") if isinstance(entry, dict) else None,
+            },
+            "changes": changes,
+            "risks": risks,
+            "backup": _plan_backup_info(name, True),
+            "rollback": _plan_rollback_info(True),
+        },
         "signature": _signature(core),
         "expires_in": int(PLAN_TTL),
         "_request": copy.deepcopy(payload),
@@ -1050,6 +1255,18 @@ def _compute_uninstall(payload: dict) -> dict:
             "action": "restore_from_backup",
             "description": "从归档备份恢复已卸载目录与索引条目",
         },
+        "preview": {
+            "target": core["target"],
+            "source": source,
+            "changes": {"added": [], "modified": [], "removed": sorted(item["path"] for item in before.get("files", [])), "same": False},
+            "risks": ["destructive_delete_with_backup"],
+            "backup": _plan_backup_info(name, True),
+            "rollback": {
+                "available": True,
+                "action": "restore_from_backup",
+                "description": "从归档备份恢复已卸载目录与索引条目",
+            },
+        },
         "signature": _signature(core),
         "expires_in": int(PLAN_TTL),
         "_request": copy.deepcopy(payload),
@@ -1070,8 +1287,12 @@ def _find_record(record_id: str | None = None, manifest_path: str | None = None)
             resolved = raw.resolve(strict=True)
             if not market._within(resolved, archive_root.resolve(strict=False)):
                 raise market.ForbiddenError("manifest 不在归档白名单内")
+            if resolved.parent.parent != archive_root.resolve(strict=True):
+                raise market.ForbiddenError("manifest 必须直接位于归档目录下")
         except OSError as exc:
             raise market.NotFoundError("manifest 不存在") from exc
+        if raw.parent.is_symlink():
+            raise market.ForbiddenError("归档目录不允许软链")
         if resolved.name != "manifest.json":
             raise market.ValidationError("只允许读取归档目录中的 manifest.json")
         data, error = _read_json(resolved)
@@ -1087,7 +1308,7 @@ def _find_record(record_id: str | None = None, manifest_path: str | None = None)
     except OSError as exc:
         raise market.ValidationError("无法读取归档目录") from exc
     for directory in candidates:
-        if not directory.is_dir():
+        if directory.is_symlink() or not directory.is_dir():
             continue
         manifest = directory / "manifest.json"
         if not manifest.is_file() or manifest.is_symlink():
@@ -1141,11 +1362,19 @@ def _validate_record_backup(record: dict, archive_dir: Path) -> dict:
             resolved = backup_path.resolve(strict=True)
             if not market._within(resolved, market.ARCHIVE_ROOT.resolve(strict=False)):
                 raise market.ForbiddenError("备份目录不在归档白名单内")
+            if resolved != (archive_dir / "backup").resolve(strict=False):
+                raise market.ForbiddenError("备份目录与操作归档不匹配")
         except OSError as exc:
             raise market.NotFoundError("操作前备份不存在，无法回滚") from exc
         info = market.local_tree_info(resolved)
         if info["tree_hash"] != before.get("tree_hash"):
             raise market.ConflictError("操作前备份校验不一致，拒绝回滚")
+        previous_files = record.get("previous_files")
+        if isinstance(previous_files, list) and previous_files:
+            actual = [(item.get("path"), item.get("size"), item.get("sha256")) for item in info["files"]]
+            expected = [(item.get("path"), item.get("size"), item.get("sha256")) for item in previous_files if isinstance(item, dict)]
+            if actual != expected:
+                raise market.ConflictError("操作前备份文件清单与 manifest 不一致，拒绝回滚")
         return {"backup_dir": str(resolved), "tree_hash": info["tree_hash"], "files": info["files"]}
     return {"backup_dir": None, "tree_hash": None, "files": []}
 
@@ -1159,6 +1388,8 @@ def _compute_rollback(payload: dict) -> dict:
     before = record.get("before") if isinstance(record.get("before"), dict) else {}
     current = _scan_target_tree(target_path)
     expected_exists = bool(after.get("exists"))
+    if record.get("status") != "success" or not record.get("rollback_available"):
+        raise market.ConflictError("源操作记录未完成，拒绝回滚")
     if current["exists"] != expected_exists or (expected_exists and current.get("tree_hash") != after.get("tree_hash")):
         raise market.ConflictError("目标在操作后已变化，拒绝回滚；请重新检查当前状态")
     backup_info = _validate_record_backup(record, archive_dir)
@@ -1236,6 +1467,23 @@ def _compute_rollback(payload: dict) -> dict:
             "available": True,
             "action": "restore_previous" if current["exists"] else "remove_installed",
             "description": "回滚操作本身会先备份当前状态，支持再次恢复",
+        },
+        "preview": {
+            "target": core["target"],
+            "source": {"type": "rollback", "record_id": record.get("record_id")},
+            "changes": {
+                "added": sorted(item["path"] for item in plan_files if item.get("action") == "restore"),
+                "modified": [],
+                "removed": sorted(item["path"] for item in plan_files if item.get("action") == "delete"),
+                "same": False,
+            },
+            "risks": ["rollback_restores_previous_state"],
+            "backup": _plan_backup_info(name, current["exists"]),
+            "rollback": {
+                "available": True,
+                "action": "restore_previous" if current["exists"] else "remove_installed",
+                "description": "回滚操作本身会先备份当前状态，支持再次恢复",
+            },
         },
         "signature": _signature(core),
         "expires_in": int(PLAN_TTL),
@@ -1429,6 +1677,8 @@ def _restore_tree_atomically(backup_dir: Path, target: Path, expected_tree_hash:
 def _next_index_entry(plan: dict, content_files: list[dict], archive_dir: Path, now: str) -> dict:
     target = plan["target"]
     source = plan["source"]
+    previous = plan.get("_before_index_entry")
+    previous_installed_at = previous.get("installed_at") if isinstance(previous, dict) else None
     return {
         "name": plan["name"],
         "layer": target.get("layer"),
@@ -1441,7 +1691,7 @@ def _next_index_entry(plan: dict, content_files: list[dict], archive_dir: Path, 
         "commit": plan.get("version", {}).get("commit") or source.get("commit"),
         "version": plan.get("version", {}).get("commit") or source.get("version"),
         "fetched_at": now,
-        "installed_at": now,
+        "installed_at": previous_installed_at or now,
         "updated_at": now,
         "file_count": len(content_files),
         "total_size": sum(int(item.get("size") or 0) for item in content_files),
@@ -1499,7 +1749,7 @@ def _fail_record(
 ) -> None:
     record["status"] = "rolled_back" if rolled_back else "failed"
     record["rolled_back"] = rolled_back
-    record["error"] = _safe_log(f"{type(exc).__name__}: {exc}")
+    record["error"] = _sanitize_error_text(f"{type(exc).__name__}: {exc}")
     record["completed_at"] = _now_iso()
     record["log"] = [_safe_log(item) for item in log]
     record["manifest"] = str(archive_dir / "manifest.json")
@@ -1515,32 +1765,6 @@ def _fail_record(
         pass
 
 
-def _restore_before_state(plan: dict, archive_dir: Path, log: list[str], backup_info: dict | None) -> bool:
-    target_path = Path(plan["target"]["path"])
-    before = plan.get("before") or {}
-    try:
-        if before.get("exists"):
-            if not backup_info or not backup_info.get("path"):
-                raise market.ConflictError("缺少备份，无法自动回滚")
-            _restore_tree_atomically(Path(backup_info["path"]), target_path, before["tree_hash"], log)
-        else:
-            if target_path.exists():
-                _remove_directory_safely(target_path, log)
-        # restore index snapshot
-        index = market.load_index()
-        entries = index.setdefault("skills", {})
-        previous_entry = plan.get("_before_index_entry")
-        if previous_entry is not None:
-            entries[str(target_path)] = previous_entry
-        else:
-            entries.pop(str(target_path), None)
-        market._save_index(index)
-        return True
-    except Exception as exc:
-        log.append(f"回滚失败：{type(exc).__name__}: {_safe_log(exc)}")
-        return False
-
-
 def _execute_install_or_update(plan: dict, archive_dir: Path, manifest: dict, record: dict, log: list[str]) -> dict:
     target = _ensure_parent_root(plan)
     target_path = Path(target["path"])
@@ -1553,16 +1777,17 @@ def _execute_install_or_update(plan: dict, archive_dir: Path, manifest: dict, re
     content_files = plan["_content_files"]
     _validate_content_files(content_files, plan["name"])
     backup_info = None
-    if before_state["exists"]:
-        backup_info = _backup_target(target_path, archive_dir, expected_before.get("tree_hash"), log)
-        manifest["before_backup_dir"] = backup_info["path"]
-        manifest["previous_files"] = backup_info["files"]
-        manifest["previous_tree_hash"] = backup_info["tree_hash"]
-        _write_manifest(archive_dir, manifest)
     old_index = copy.deepcopy(market.load_index())
     old = None
     swapped = False
+    index_attempted = False
     try:
+        if before_state["exists"]:
+            backup_info = _backup_target(target_path, archive_dir, expected_before.get("tree_hash"), log)
+            manifest["before_backup_dir"] = backup_info["path"]
+            manifest["previous_files"] = backup_info["files"]
+            manifest["previous_tree_hash"] = backup_info["tree_hash"]
+            _write_manifest(archive_dir, manifest)
         old = market._swap_in(target_path, content_files, plan["name"], log)
         swapped = True
         landed = market.local_tree_info(target_path)
@@ -1570,6 +1795,7 @@ def _execute_install_or_update(plan: dict, archive_dir: Path, manifest: dict, re
             raise market.ValidationError("落盘后 tree_hash 校验不一致")
         index = market.load_index()
         index.setdefault("skills", {})[str(target_path)] = _next_index_entry(plan, content_files, archive_dir, _now_iso())
+        index_attempted = True
         market._save_index(index)
         market._commit_swap(old, log)
         old = None
@@ -1593,28 +1819,29 @@ def _execute_install_or_update(plan: dict, archive_dir: Path, manifest: dict, re
         if swapped:
             if old is not None:
                 market._rollback_swap(target_path, old, log)
-                rolled_back = True
+                rolled_back = _target_matches(target_path, before_state)
             elif target_path.exists():
                 shutil.rmtree(target_path, ignore_errors=True)
-                rolled_back = True
+                rolled_back = not target_path.exists()
                 log.append(f"回滚：删除新安装目录 {target_path}")
         if not rolled_back:
             try:
                 if before_state["exists"] and backup_info:
                     _restore_tree_atomically(Path(backup_info["path"]), target_path, before_state["tree_hash"], log)
-                    rolled_back = True
+                    rolled_back = _target_matches(target_path, before_state)
                 elif not before_state["exists"] and target_path.exists():
                     shutil.rmtree(target_path, ignore_errors=True)
-                    rolled_back = True
+                    rolled_back = not target_path.exists()
             except Exception as restore_exc:
                 log.append(f"回滚恢复失败：{type(restore_exc).__name__}: {_safe_log(restore_exc)}")
-        try:
-            market._save_index(old_index)
-        except Exception as idx_exc:
-            log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
+        if index_attempted:
+            try:
+                market._save_index(old_index)
+            except Exception as idx_exc:
+                log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
         record["rolled_back"] = rolled_back
         _fail_record(archive_dir, manifest, record, exc, log, rolled_back)
-        raise OperationError(f"操作失败：{_safe_log(exc)}", record=record) from exc
+        raise OperationError(f"操作失败：{_sanitize_error_text(exc)}", record=record) from exc
 
 
 def _execute_uninstall(plan: dict, archive_dir: Path, manifest: dict, record: dict, log: list[str]) -> dict:
@@ -1624,21 +1851,33 @@ def _execute_uninstall(plan: dict, archive_dir: Path, manifest: dict, record: di
     expected_before = plan.get("before") or {}
     if not before_state["exists"] or before_state.get("tree_hash") != expected_before.get("tree_hash"):
         raise market.ConflictError("目标在计划后发生变化，请重新生成计划")
-    backup_info = _backup_target(target_path, archive_dir, expected_before.get("tree_hash"), log)
-    if not backup_info:
-        raise market.ValidationError("目标不存在，无法卸载")
-    manifest["before_backup_dir"] = backup_info["path"]
-    manifest["previous_files"] = backup_info["files"]
-    manifest["previous_tree_hash"] = backup_info["tree_hash"]
-    _write_manifest(archive_dir, manifest)
     old_index = copy.deepcopy(market.load_index())
+    backup_info = None
+    index_attempted = False
     try:
+        backup_info = _backup_target(target_path, archive_dir, expected_before.get("tree_hash"), log)
+        if not backup_info:
+            raise market.ValidationError("目标不存在，无法卸载")
+        manifest["before_backup_dir"] = backup_info["path"]
+        manifest["previous_files"] = backup_info["files"]
+        manifest["previous_tree_hash"] = backup_info["tree_hash"]
+        _write_manifest(archive_dir, manifest)
         recheck = _scan_target_tree(target_path)
         if not recheck["exists"] or recheck.get("tree_hash") != expected_before.get("tree_hash"):
             raise market.ConflictError("卸载前目标发生变化")
         _remove_directory_safely(target_path, log)
         index = market.load_index()
-        index.setdefault("skills", {}).pop(str(target_path), None)
+        entries = index.setdefault("skills", {})
+        entries.pop(str(target_path), None)
+        resolved = str(target_path.resolve(strict=False))
+        for key in list(entries):
+            entry = entries[key]
+            if not isinstance(entry, dict):
+                continue
+            recorded = entry.get("path")
+            if key == resolved or (isinstance(recorded, str) and str(Path(recorded).resolve(strict=False)) == resolved):
+                entries.pop(key, None)
+        index_attempted = True
         market._save_index(index)
         record["status"] = "success"
         record["rollback_available"] = True
@@ -1660,16 +1899,17 @@ def _execute_uninstall(plan: dict, archive_dir: Path, manifest: dict, record: di
         try:
             if not target_path.exists():
                 _restore_tree_atomically(Path(backup_info["path"]), target_path, before_state["tree_hash"], log)
-                rolled_back = True
+                rolled_back = _target_matches(target_path, before_state)
         except Exception as restore_exc:
             log.append(f"回滚恢复失败：{type(restore_exc).__name__}: {_safe_log(restore_exc)}")
-        try:
-            market._save_index(old_index)
-        except Exception as idx_exc:
-            log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
+        if index_attempted:
+            try:
+                market._save_index(old_index)
+            except Exception as idx_exc:
+                log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
         record["rolled_back"] = rolled_back
         _fail_record(archive_dir, manifest, record, exc, log, rolled_back)
-        raise OperationError(f"卸载失败：{_safe_log(exc)}", record=record) from exc
+        raise OperationError(f"卸载失败：{_sanitize_error_text(exc)}", record=record) from exc
 
 
 def _execute_rollback(plan: dict, archive_dir: Path, manifest: dict, record: dict, log: list[str]) -> dict:
@@ -1684,22 +1924,28 @@ def _execute_rollback(plan: dict, archive_dir: Path, manifest: dict, record: dic
         current["exists"] and current.get("tree_hash") != src_after.get("tree_hash")
     ):
         raise market.ConflictError("目标在操作后已变化，拒绝回滚")
+    if source_record.get("status") != "success" or not source_record.get("rollback_available"):
+        raise market.ConflictError("源操作记录未完成，拒绝回滚")
     backup_info = None
-    if current["exists"]:
-        backup_info = _backup_target(target_path, archive_dir, current.get("tree_hash"), log)
-        manifest["before_backup_dir"] = backup_info["path"]
-        manifest["previous_files"] = backup_info["files"]
-        manifest["previous_tree_hash"] = backup_info["tree_hash"]
-        _write_manifest(archive_dir, manifest)
     old_index = copy.deepcopy(market.load_index())
     source_archive = Path(plan["_record_archive_dir"])
+    index_attempted = False
     try:
+        if current["exists"]:
+            backup_info = _backup_target(target_path, archive_dir, current.get("tree_hash"), log)
+            manifest["before_backup_dir"] = backup_info["path"]
+            manifest["previous_files"] = backup_info["files"]
+            manifest["previous_tree_hash"] = backup_info["tree_hash"]
+            _write_manifest(archive_dir, manifest)
         if after.get("exists"):
             record_backup = plan["_record_backup"]
             _restore_tree_atomically(Path(record_backup["backup_dir"]), target_path, after["tree_hash"], log)
         else:
             if target_path.exists():
                 _remove_directory_safely(target_path, log)
+        landed = _scan_target_tree(target_path)
+        if landed["exists"] != bool(after.get("exists")) or (landed["exists"] and landed.get("tree_hash") != after.get("tree_hash")):
+            raise market.ValidationError("回滚落盘后 tree_hash 校验不一致")
         index = market.load_index()
         entries = index.setdefault("skills", {})
         previous_entry = source_record.get("before_index_entry")
@@ -1707,6 +1953,7 @@ def _execute_rollback(plan: dict, archive_dir: Path, manifest: dict, record: dic
             entries[str(target_path)] = _sanitize_index_entry(previous_entry)
         else:
             entries.pop(str(target_path), None)
+        index_attempted = True
         market._save_index(index)
         record["status"] = "success"
         record["rollback_available"] = True
@@ -1728,19 +1975,20 @@ def _execute_rollback(plan: dict, archive_dir: Path, manifest: dict, record: dic
         try:
             if current["exists"] and backup_info:
                 _restore_tree_atomically(Path(backup_info["path"]), target_path, current["tree_hash"], log)
-                rolled_back = True
+                rolled_back = _target_matches(target_path, current)
             elif not current["exists"] and target_path.exists():
                 _remove_directory_safely(target_path, log)
-                rolled_back = True
+                rolled_back = not target_path.exists()
         except Exception as restore_exc:
             log.append(f"回滚操作恢复失败：{type(restore_exc).__name__}: {_safe_log(restore_exc)}")
-        try:
-            market._save_index(old_index)
-        except Exception as idx_exc:
-            log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
+        if index_attempted:
+            try:
+                market._save_index(old_index)
+            except Exception as idx_exc:
+                log.append(f"索引回滚警告：{type(idx_exc).__name__}: {_safe_log(idx_exc)}")
         record["rolled_back"] = rolled_back
         _fail_record(archive_dir, manifest, record, exc, log, rolled_back)
-        raise OperationError(f"回滚失败：{_safe_log(exc)}", record=record) from exc
+        raise OperationError(f"回滚失败：{_sanitize_error_text(exc)}", record=record) from exc
 
 
 def execute_operation(payload: dict) -> dict:
@@ -1750,27 +1998,37 @@ def execute_operation(payload: dict) -> dict:
     if payload.get("dry_run") is True:
         return plan_operation(payload)
     plan_id, stored = _reject_unconfirmed(payload)
-    request = stored.get("_request") or {}
-    fresh = _compute_plan(request)
-    if fresh.get("signature") != stored.get("signature"):
-        raise market.ConflictError("计划已变化（目标或来源改变），拒绝执行；请重新生成计划并确认")
-    if not fresh.get("supported") or not fresh.get("can_execute"):
-        raise market.ConflictError("计划不可执行：" + _clean(fresh.get("blocked_reason"), 200))
-    action = fresh["action"]
-    name = fresh["name"]
-    archive_dir = market._make_archive_dir(name)
-    record_id = secrets.token_hex(12)
-    record = _base_manifest(fresh, record_id, archive_dir)
-    log: list[str] = record["log"]
-    manifest = dict(record)
-    _write_manifest(archive_dir, manifest)
-    if action in ("install", "update"):
-        return _public_record(_execute_install_or_update(fresh, archive_dir, manifest, record, log))
-    if action == "uninstall":
-        return _public_record(_execute_uninstall(fresh, archive_dir, manifest, record, log))
-    if action == "rollback":
-        return _public_record(_execute_rollback(fresh, archive_dir, manifest, record, log))
-    raise market.ValidationError(f"不支持的 action：{action}")
+    with _EXEC_LOCK:
+        request = stored.get("_request") or {}
+        fresh = _compute_plan(request)
+        if fresh.get("signature") != stored.get("signature"):
+            raise market.ConflictError("计划已变化（目标或来源改变），拒绝执行；请重新生成计划并确认")
+        if not fresh.get("supported") or not fresh.get("can_execute"):
+            raise market.ConflictError("计划不可执行：" + _clean(fresh.get("blocked_reason"), 200))
+        action = fresh["action"]
+        name = fresh["name"]
+        archive_dir = market._make_archive_dir(name)
+        record_id = secrets.token_hex(12)
+        record = _base_manifest(fresh, record_id, archive_dir)
+        log: list[str] = record["log"]
+        manifest = dict(record)
+        try:
+            _write_manifest(archive_dir, manifest)
+            if action in ("install", "update"):
+                return _public_record(_execute_install_or_update(fresh, archive_dir, manifest, record, log))
+            if action == "uninstall":
+                return _public_record(_execute_uninstall(fresh, archive_dir, manifest, record, log))
+            if action == "rollback":
+                return _public_record(_execute_rollback(fresh, archive_dir, manifest, record, log))
+            raise market.ValidationError(f"不支持的 action：{action}")
+        except OperationError:
+            raise
+        except market.MarketError as exc:
+            _fail_record(archive_dir, manifest, record, exc, log, False)
+            raise
+        except Exception as exc:
+            _fail_record(archive_dir, manifest, record, exc, log, False)
+            raise OperationError(f"操作失败：{_sanitize_error_text(exc)}", record=record) from exc
 
 
 def list_records(limit: int = 50) -> dict:
@@ -1801,12 +2059,13 @@ def list_records(limit: int = 50) -> dict:
                 "timestamp": data.get("timestamp"),
                 "completed_at": data.get("completed_at"),
                 "target": data.get("target"),
-                "source": data.get("source"),
+                "source": _normalize_source(data.get("source")) if isinstance(data.get("source"), dict) else {},
                 "rollback_of": data.get("rollback_of"),
                 "rollback_available": bool(data.get("rollback_available")),
+                "rolled_back": bool(data.get("rolled_back")),
                 "archive_dir": str(directory),
                 "manifest": str(manifest),
-                "error": _safe_log(data.get("error")) if data.get("error") else None,
+                "error": _sanitize_error_text(data.get("error")) if data.get("error") else None,
             }
             records.append(summary)
             if len(records) >= max(1, min(int(limit), 200)):

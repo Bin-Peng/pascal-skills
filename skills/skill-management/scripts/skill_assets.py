@@ -353,6 +353,7 @@ class AssetRecord:
     category: str | None = None
     bot: str | None = None
     project: str | None = None
+    project_path: str | None = None
     has_skill_md: bool = False
     frontmatter: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
@@ -416,6 +417,7 @@ class AssetRecord:
             "category": self.category,
             "bot": self.bot,
             "project": self.project,
+            "project_root": self.project_path,
             "has_skill_md": self.has_skill_md,
             "frontmatter": dict(self.frontmatter),
             "flags": list(self.flags),
@@ -1784,8 +1786,13 @@ class SkillAdapter(AssetAdapter):
             "health": True,
             "supports_write": False,
             "write_level": ASSET_READ_ONLY,
+            "write_via": "skill_ops",
+            "write_actions": ["install", "update", "uninstall", "rollback"],
+            "write_sources": ["marketplace", "local_path", "local_git"],
+            "notes": "Writes require an explicit OperationPlan confirmation token and stay inside Skill whitelist roots; enable/disable remains unsupported.",
             "supported": True,
-            "note": "Phase 1 unified scan is read-only; existing market write endpoints are preserved unchanged.",
+            "scan_only": False,
+            "note": "Scanning is read-only; confirmed writes are handled separately by skill_ops with backup and rollback.",
         }
 
 
@@ -2842,6 +2849,7 @@ def _make_asset(record: dict, agent_map: dict[str, list[str]]) -> AssetRecord:
         category=record.get("category"),
         bot=record.get("bot"),
         project=record.get("project"),
+        project_path=record.get("project_root"),
         has_skill_md=bool(record.get("has_skill_md")),
         frontmatter=dict(fm),
         preview=record.get("preview", ""),
@@ -2851,6 +2859,15 @@ def _make_asset(record: dict, agent_map: dict[str, list[str]]) -> AssetRecord:
         merge_key=f"skill:{(real or path)}:{source_ref}",
         capabilities={"scan": ASSET_READ_ONLY, "install": ASSET_READ_ONLY, "update": ASSET_READ_ONLY, "uninstall": ASSET_READ_ONLY},
     )
+    if record["layer"] in ("public", "bot", "project") and kind != "symlink" and real:
+        asset.capabilities.update(
+            {
+                "install": ASSET_PLAN_ONLY,
+                "update": ASSET_WRITABLE,
+                "uninstall": ASSET_WRITABLE,
+                "rollback": ASSET_WRITABLE,
+            }
+        )
     if kind == "symlink" and real is None:
         asset.enabled = False
         flags.append("broken")
@@ -2992,7 +3009,14 @@ def scan_inventory(
         if not skills_dir.is_dir():
             note("check", "project", f"登记项目缺少 .agents/skills：{skills_dir}")
             continue
-        project.extend(_scan_skill_entries(skills_dir, "project", project=project_name))
+        project.extend(
+            _scan_skill_entries(
+                skills_dir,
+                "project",
+                project=project_name,
+                project_root=str(Path(project_path).resolve(strict=False)),
+            )
+        )
 
     clients = scan_clients(ctx)
     for client in clients:
@@ -3126,6 +3150,15 @@ def scan_inventory(
             asset_by_real[asset.real_path] = asset
         asset.flags = _next_flags(record)
         asset.update_status = _update_status(asset.version or asset.source_version)
+        if record["layer"] in ("public", "bot", "project") and record.get("kind") != "symlink" and asset.real_path:
+            asset.capabilities.update(
+                {
+                    "install": ASSET_PLAN_ONLY,
+                    "update": ASSET_WRITABLE,
+                    "uninstall": ASSET_WRITABLE,
+                    "rollback": ASSET_WRITABLE,
+                }
+            )
 
     # Projection-only entries (broken links, external targets and real dirs
     # placed directly in a client root) appear once in the unified asset view.
@@ -3265,7 +3298,14 @@ def scan_inventory(
             continue
         raw_source = entry.get("source") if isinstance(entry.get("source"), dict) else {}
         provider = sanitize_provider(raw_source.get("provider"))
+        raw_type = _clean_text(raw_source.get("type"), 32).lower()
+        if raw_type in ("local_path", "git"):
+            provider = provider or raw_type
         repo = sanitize_repo(raw_source.get("repo"))
+        if not repo and raw_source.get("repo"):
+            repo = _clean_text(raw_source.get("repo"), 160) or None
+        if not repo and raw_source.get("repo_path"):
+            repo = _clean_text(raw_source.get("repo_path"), 160) or None
         raw_url = raw_source.get("source_url")
         clean = sanitize_source_url(raw_url) if isinstance(raw_url, str) and raw_url.strip() else None
         provenance_parts = [part for part in (provider, repo, _clean_text(raw_source.get("skill_id"), 80)) if part]
@@ -3273,6 +3313,8 @@ def scan_inventory(
             target_asset.source_ref = " / ".join(provenance_parts)
         elif clean and clean["ok"]:
             target_asset.source_ref = clean["display"]
+        elif raw_source.get("path"):
+            target_asset.source_ref = _clean_text(raw_source.get("path"), 200)
         if clean and clean["ok"]:
             target_asset.source_url = clean["display"]
         target_asset.source_version = _clean_text(entry.get("commit") or entry.get("fetched_at"), 80) or None

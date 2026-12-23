@@ -245,16 +245,17 @@ python3 scripts/skill-browser.py --export /tmp/skills.html
 
 #### 阶段 4 受控 Skill 写入（预览 / 确认 / 备份 / 回滚）
 
-阶段 4（2026-12-22）在保留旧市场写安全机制的前提下，新增独立 `scripts/skill_ops.py` 提供统一 `OperationPlan` / `OperationRecord` 写入骨架；仅覆盖 **Skill**，MCP/Plugin/Hook/CLI 与 enable/disable 明确返回只读预览/不支持：
+阶段 4（2026-12-22）在保留旧市场写安全机制的前提下，新增独立 `scripts/skill_ops.py` 提供统一 `OperationPlan` / `OperationRecord` 写入层；仅覆盖 **Skill**，MCP/Plugin/Hook/CLI 与 enable/disable 明确返回只读预览/不支持：
 
 - **默认 dry-run**：`POST /api/ops/plan` 只生成计划（目标、来源、版本、文件清单/大小/哈希、before/after、变化、风险、备份位置、回滚动作），不落盘；计划响应包含一次性 `confirm_token` 与 `plan_id`，默认 15 分钟（900s）过期。
 - **显式确认**：`POST /api/ops/execute` 必须同时带 `confirm=true`、`plan_id`、`confirm_token`，并仍需既有 `X-SkillManage-Token` 与同源检查；缺少确认/凭证返回 400/403，重复使用或过期返回 409/403。执行前重新计算计划，目标或来源漂移即拒绝。
 - **支持来源**：Marketplace（复用 skills.sh / anthropics）、本地路径（`source.type=local_path`）与本地 Git 仓库（`source.type=git`，`git archive` 只读提取，远程 URL 暂不支持）。本地源拒绝软链、路径穿越、`.env`/私钥/凭据文件与超限文件。
-- **支持动作**：`install`（可显式 `overwrite`）、`update`（默认拒绝覆盖本地有改动的目标，需 `allow_local_modified=true`）、`uninstall`、`rollback`（按 `record_id` 或 `manifest_path` 回滚）。
-- **备份与回滚**：写入前在 `~/orca-archives/skill-installs/<timestamp>-<name>/` 创建 `backup/` 与 `manifest.json`（记录 `OperationRecord`：`record_id`、`plan_id`、before/after、文件哈希、`before_index_entry`、日志、`rollback_available`）；写入采用同父临时目录 + 原子 rename，失败自动回滚并保留 manifest。`GET /api/ops/records` 只读列出归档记录。
+- **支持动作**：`install`（可显式 `overwrite`，覆盖前展示文件差异/风险）、`update`（默认拒绝覆盖本地有改动或缺少可信基线哈希的目标，核对预览后可显式 `allow_local_modified=true`）、`uninstall`、`rollback`（按 `record_id` 或 `manifest_path` 回滚）。
+- **备份与回滚**：写入前在 `~/orca-archives/skill-installs/<timestamp>-<name>/` 创建 `backup/` 与 `manifest.json`（记录 `OperationRecord`：`record_id`、`plan_id`、before/after、文件哈希、`before_index_entry`、日志、`rollback_available`）；写入采用同父临时目录 + 原子 rename，落盘与恢复后都校验 tree_hash；失败自动恢复旧状态并保留 `rolled_back` 或 `failed` 记录。`GET /api/ops/records` 只读列出归档记录，仅 `success + rollback_available` 记录可再次预览/回滚。
 - **能力矩阵**：`GET /api/ops/capabilities` 明确 Skill 可写（install/update/uninstall/rollback，enable/disable 不支持）与 MCP/Plugin/Hook/CLI 只读预览。
-- **安全边界**：复用 `skill_market` 的 realpath 白名单（公共池分类 / Bot skills / 项目 `.agents/skills`）、归档根限制与大小限制；日志/清单脱敏，不记录凭据值。旧 `/api/market/*` 的安装/更新/卸载计划、备份与原子写入能力保持不变。
-- **页面**：资产详情为 Skill 提供「预览卸载计划 → 确认执行」入口；无 token 或静态快照禁用写按钮。
+- **安全边界**：复用 `skill_market` 的 realpath 白名单（公共池分类 / Bot skills / 项目 `.agents/skills`）、归档根限制与大小限制；`target`/`key` 必须一致且项目层使用完整项目根、不允许写到公共池顶层或 `ego-browser` 例外；归档 manifest 路径与备份目录做双重校验；日志/清单脱敏，不记录凭据值。旧 `/api/market/*` 的安装/更新/卸载计划、备份与原子写入能力保持不变。
+- **页面**：资产页签提供受控安装表单（本地路径 / 本地 Git / Marketplace），Skill 详情提供更新/卸载预览与确认，操作记录区提供回滚预览/确认；所有写入口先展示 dry-run 预览，只有明确确认才调用 `/api/ops/execute`。无 token、静态快照或不支持的条目禁用写按钮。
+- **只读核对**：`GET /api/ops/capabilities`、`GET /api/ops/meta`、`GET /api/ops/records` 只读；`--export` 仍不包含可写 token 或操作记录。
 
 #### Skill 市场页签（浏览 / 安装 / 更新 / 卸载）
 

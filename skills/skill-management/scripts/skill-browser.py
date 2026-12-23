@@ -411,7 +411,7 @@ def scan_all() -> dict:
         if not skills_dir.is_dir():
             note("check", "project", f"登记项目缺少 .agents/skills：{skills_dir}")
             continue
-        project.extend(_scan_dir(skills_dir, "project", project=project_name))
+        project.extend(_scan_dir(skills_dir, "project", project=project_name, project_root=str(Path(project_path).resolve())))
     if not reg["ok"]:
         note(
             "info",
@@ -544,7 +544,13 @@ def inventory(force: bool = False) -> dict:
     with _LOCK:
         if not force and _CACHE["data"] is not None and now - _CACHE["at"] < CACHE_TTL:
             return _CACHE["data"]
-    data = assets_scan.scan_all()
+    data = assets_scan.scan_all(
+        home=market.HOME,
+        pool=market.POOL,
+        registry_path=market.REGISTRY,
+        market_index_path=market.INDEX_FILE,
+        market_cache_path=market.CACHE_DIR,
+    )
     with _LOCK:
         _CACHE["at"] = time.time()
         _CACHE["data"] = data
@@ -808,6 +814,28 @@ def ops_capabilities_api() -> tuple[int, dict]:
 def ops_records_api(query: dict) -> tuple[int, dict]:
     limit = query.get("limit", ["50"])[0]
     return 200, ops.list_records(limit)
+
+
+def ops_meta_api() -> tuple[int, dict]:
+    reg = registry()
+    bots = []
+    try:
+        bots = sorted(
+            p.name
+            for p in BOTS_ROOT.iterdir()
+            if p.is_dir() and not p.is_symlink() and p.name != "group-ai"
+        )
+    except OSError:
+        bots = []
+    return 200, {
+        "ok": True,
+        "capabilities": ops.capability_matrix(),
+        "categories": list(CATEGORIES),
+        "bots": bots,
+        "projects": reg.get("projects") or [],
+        "write_token_present": True,
+        "read_only": True,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -1323,6 +1351,9 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/ops/records":
                 code, payload = ops_records_api(query)
                 self._json(code, payload, head_only=head_only)
+            elif route == "/api/ops/meta":
+                code, payload = ops_meta_api()
+                self._json(code, payload, head_only=head_only)
             elif route == "/api/skill":
                 try:
                     limit = int(query.get("lines", ["120"])[0])
@@ -1590,6 +1621,7 @@ const state = {data:null, scope:'all', group:null, q:'', sel:null, sort:'name', 
   assetFilters:{type:'all', layer:'all', agent:'all', status:'all', transport:'all', source:'all'},
   sourceFilters:{category:'all', status:'all'}, assetSel:null, sourceSel:null,
   layout:{navWidth:null, detailWidth:null, assetCols:null},
+  opsMeta:null, opsRecords:null,
   market:{source:'skills.sh', view:'all-time', scope:'source', q:'', items:[], meta:null, loaded:false,
           loading:false, error:null, selected:null, detail:null, updates:null, updatesLoading:false,
           updatesError:null, status:null, statusLoading:false, statusError:null,
@@ -2232,6 +2264,11 @@ function renderAssetDetail(){
   box.innerHTML = '';
   const a = state.assetSel;
   if (!a) { box.appendChild(el('div', 'empty', '左侧选择一个统一资产查看类型、来源、权限与健康信息。')); return; }
+  const back = el('div', 'toolbar');
+  const backBtn = el('button', null, '← 返回 Skill 安装与操作记录');
+  backBtn.onclick = () => { state.assetSel = null; render(); };
+  back.appendChild(backBtn);
+  box.appendChild(back);
   const h = el('h3');
   h.appendChild(document.createTextNode(a.name + ' '));
   h.appendChild(el('span', 'badge type', assetTypeLabel(a.type)));
@@ -2280,68 +2317,295 @@ function renderAssetDetail(){
     box.appendChild(el('div', 'meta', '只读视图：MCP/Plugin/Hook/CLI 写入语义未充分验证（D2/D4），仅只读预览；敏感环境变量与请求头值未进入模型。'));
   }
 }
+function opsTargetFor(a) {
+  const target = {layer:a.layer, category:a.category || undefined, bot:a.bot || undefined, project:(a.project_root || a.project) || undefined, name:a.name};
+  if (a.type === 'skill' && a.layer === 'project' && a.project_root) target.project = a.project_root;
+  return target;
+}
+function isWritableSkillAsset(a) {
+  if (!a || a.type !== 'skill') return false;
+  if (a.kind === 'symlink' || (a.real_path && a.path && a.real_path !== a.path)) return false;
+  if (a.layer === 'public') return ['external','general','scenario','learned'].includes(a.category || '');
+  if (a.layer === 'bot') return !!(a.bot && a.name);
+  if (a.layer === 'project') return !!(a.project_root && a.name);
+  return false;
+}
+function formatOpsPlan(plan) {
+  const p = plan || {};
+  const preview = p.preview || {};
+  const target = preview.target || p.target || {};
+  const source = preview.source || p.source || {};
+  const changes = preview.changes || p.changes || {};
+  const backup = preview.backup || p.backup || {};
+  const rollback = preview.rollback || p.rollback || {};
+  const version = preview.version || p.version || {};
+  const risks = preview.risks || p.risks || [];
+  const warnings = p.warnings || [];
+  const lines = [
+    '动作：' + (p.action || '?') + ' / 类型：' + (p.asset_type || 'skill'),
+    '名称：' + (p.name || '?'),
+    '目标层级：' + [target.layer, target.category, target.bot, target.project].filter(Boolean).join(' / '),
+    '写入/删除路径：' + (target.path || '不适用'),
+    '允许根：' + (target.root || '未知'),
+    '来源：' + (source.type || '未知') + (source.provider ? ' / ' + source.provider : '') + (source.repo ? ' / ' + source.repo : '') + (source.path || source.repo_path ? ' / ' + (source.path || source.repo_path) : ''),
+    '来源 URL（脱敏）：' + (source.source_url || '不适用'),
+    '版本/commit：' + (version.commit || source.commit || '未知') + (version.ref ? ' @ ' + version.ref : ''),
+    'tree_hash：' + [version.tree_hash || (p.after && p.after.tree_hash) || '未知', (p.before && p.before.tree_hash) ? '← 当前 ' + p.before.tree_hash : ''].filter(Boolean).join(' '),
+    '文件数 / 大小：' + (p.file_count || 0) + ' 个 / ' + fmtBytes(p.total_size || 0),
+    '变化：新增 ' + ((changes.added || []).length) + '，修改 ' + ((changes.modified || []).length) + '，删除 ' + ((changes.removed || []).length),
+    '备份位置：' + (backup.backup_path || backup.planned_dir || '操作前无目录，无旧版本备份'),
+    '回滚动作：' + (rollback.description || rollback.action || '不适用'),
+    '风险：' + ((risks || []).join('，') || '无'),
+    '提示：' + ((warnings || []).join('；') || '无'),
+  ];
+  if (!p.supported) lines.push('不支持：' + (p.blocked_reason || '该类型仅只读预览'));
+  if (p.blocked_reason) lines.push('阻断原因：' + p.blocked_reason);
+  (changes.added || []).slice(0, 40).forEach(x => lines.push('  + ' + x));
+  (changes.modified || []).slice(0, 40).forEach(x => lines.push('  ~ ' + x));
+  (changes.removed || []).slice(0, 40).forEach(x => lines.push('  - ' + x));
+  if (p.plan_id) lines.push('plan_id：' + p.plan_id);
+  if (p.expires_at) lines.push('确认有效期至：' + p.expires_at);
+  return lines.join('\n');
+}
+function showOpsPreviewModal(title, plan, execPayload, onDone) {
+  if (!plan || !plan.ok) {
+    showMessageModal(title + ' · 计划失败', (plan && (plan.error || JSON.stringify(plan))) || '未知错误');
+    return;
+  }
+  const pre = el('pre', 'wide', formatOpsPlan(plan));
+  const cancel = el('button', null, '取消');
+  const confirm = el('button', 'primary', '明确确认并执行');
+  confirm.disabled = !(plan.can_execute && plan.plan_id && plan.confirm_token && WRITE_TOKEN);
+  const wrap = el('div');
+  wrap.appendChild(pre);
+  wrap.appendChild(el('div', 'meta', '预览阶段没有落盘；点击确认后才会校验目标漂移、备份并执行。'));
+  const modal = showModal(title + ' · 写入预览', wrap, [cancel, confirm]);
+  cancel.onclick = () => modal.close();
+  confirm.onclick = async () => {
+    confirm.disabled = true; cancel.disabled = true; confirm.textContent = '执行中…';
+    const res = await writeApi('/api/ops/execute', Object.assign({}, execPayload, {confirm:true, plan_id:plan.plan_id, confirm_token:plan.confirm_token}));
+    modal.close();
+    showResultModal(title + ' · 执行结果', res);
+    if (res.ok) {
+      try { state.data = await load(true); } catch(e) {}
+      try { state.opsRecords = null; } catch(e) {}
+      if (state.assetSel) {
+        const fresh = (state.data.assets || []).find(x => x.id === state.assetSel.id);
+        if (fresh) state.assetSel = fresh;
+      }
+      render();
+      if (onDone) onDone(res);
+    }
+  };
+}
+async function planOpsAndPreview(title, payload) {
+  if (STATIC) { showMessageModal(title, '静态快照不支持写操作'); return; }
+  if (!WRITE_TOKEN) { showMessageModal(title, '当前页面没有写 token，写操作已禁用'); return; }
+  const res = await writeApi('/api/ops/plan', payload);
+  showOpsPreviewModal(title, res.data, payload);
+}
 function renderAssetOps(box, a) {
   const section = el('div', 'mk-form');
-  section.appendChild(el('div', 'meta', 'Skill 操作（先预览计划，再确认执行；支持备份与回滚）'));
-  const status = el('span', 'meta');
+  section.appendChild(el('div', 'meta', '受控写入（所有动作先预览，明确确认后执行；写入前自动备份，失败自动回滚）'));
+  if (!isWritableSkillAsset(a)) {
+    section.appendChild(el('div', 'empty', '该 Skill 条目不是可直接写入的实体（可能为软链、池顶层或客户端投影），仅展示只读信息。'));
+    box.appendChild(section);
+    return;
+  }
+  const status = el('span', 'meta', STATIC ? '静态快照：写操作已禁用' : (!WRITE_TOKEN ? '无写 token：写操作已禁用' : ''));
+  section.appendChild(status);
+  const local = el('input'); local.type = 'text'; local.placeholder = '本地源目录绝对路径（含 SKILL.md）';
+  local.id = 'opsUpdateLocal';
+  const git = el('input'); git.type = 'text'; git.placeholder = '本地 Git 仓库绝对路径（可选）';
+  git.id = 'opsUpdateGit';
+  const gitsub = el('input'); gitsub.type = 'text'; gitsub.placeholder = 'Git 子目录（如 skills/foo，可选）';
+  gitsub.id = 'opsUpdateGitSub';
+  const gitref = el('input'); gitref.type = 'text'; gitref.value = 'HEAD';
+  gitref.id = 'opsUpdateGitRef';
+  const prov = el('select'); ['skills.sh', 'anthropics'].forEach(v => { const o = el('option', null, v); o.value = v; prov.appendChild(o); });
+  prov.id = 'opsUpdateProvider';
+  const repo = el('input'); repo.type = 'text'; repo.placeholder = 'repo（skills.sh 必填：owner/repo；anthropics 可留空）';
+  repo.id = 'opsUpdateRepo';
+  const sid = el('input'); sid.type = 'text'; sid.placeholder = 'skill_id（默认当前 Skill 名称）'; sid.value = a.name;
+  sid.id = 'opsUpdateSkillId';
+  const allow = el('input'); allow.type = 'checkbox'; allow.id = 'opsUpdateAllowLocal';
+  const allowWrap = el('div'); allowWrap.appendChild(allow); allowWrap.appendChild(document.createTextNode(' 我已核对预览，允许覆盖本地有改动的目标（旧版本仍先备份）'));
+  const gf = (label, node) => { const f = el('div', 'mk-field'); f.appendChild(el('label', null, label)); f.appendChild(node); section.appendChild(f); };
+  gf('更新来源', local);
+  gf('Git 仓库', git);
+  gf('Git 子路径', gitsub);
+  gf('Git ref', gitref);
+  gf('Marketplace', prov);
+  gf('Marketplace repo', repo);
+  gf('Marketplace skill_id', sid);
+  gf('允许覆盖本地改动', allowWrap);
   const bar = el('div', 'toolbar');
+  const updateBtn = el('button', 'primary', '预览更新计划…');
   const unBtn = el('button', 'danger', '预览卸载计划…');
-  const rbInfo = el('span', 'meta');
-  bar.appendChild(unBtn);
-  bar.appendChild(status);
+  updateBtn.disabled = !WRITE_TOKEN; unBtn.disabled = !WRITE_TOKEN;
+  bar.appendChild(updateBtn); bar.appendChild(unBtn);
   section.appendChild(bar);
-  const pre = el('pre', null, '尚未生成计划。');
-  section.appendChild(pre);
-  const actBar = el('div', 'toolbar');
-  const confirmBtn = el('button', 'primary', '确认执行上述计划');
-  confirmBtn.disabled = true;
-  confirmBtn.classList.add('hide');
-  actBar.appendChild(confirmBtn);
-  section.appendChild(actBar);
-  let pending = null;
-  const showPlan = plan => {
-    pending = plan;
-    const lines = [
-      '动作：' + plan.action + ' / 类型：' + (plan.asset_type || 'skill'),
-      '名称：' + (plan.name || '?'),
-      '目标：' + ((plan.target && plan.target.path) || '不适用'),
-      '来源：' + JSON.stringify(plan.source || {}, null, 1),
-      '版本：' + JSON.stringify(plan.version || {}, null, 1),
-      '文件数 / 大小：' + (plan.file_count || 0) + ' / ' + fmtBytes(plan.total_size || 0),
-      '变化：' + JSON.stringify(plan.changes || {}, null, 1),
-      '备份：' + JSON.stringify(plan.backup || {}, null, 1),
-      '回滚：' + JSON.stringify(plan.rollback || {}, null, 1),
-      '风险：' + ((plan.risks || []).join('，') || '无'),
-      '提示：' + ((plan.warnings || []).join('；') || '无'),
-    ];
-    if (!plan.supported) lines.push('不支持：' + (plan.blocked_reason || '该类型仅只读预览'));
-    if (plan.blocked_reason) lines.push('阻断原因：' + plan.blocked_reason);
-    if (plan.plan_id) lines.push('plan_id：' + plan.plan_id);
-    if (plan.expires_at) lines.push('过期时间：' + plan.expires_at);
-    pre.textContent = lines.join('\n');
-    confirmBtn.classList.toggle('hide', !(plan.can_execute && plan.confirm_token && WRITE_TOKEN));
+  const hint = el('div', 'meta', '更新默认拒绝覆盖本地已改动；卸载只删除该 Skill 目录，不自动改客户端软链。');
+  section.appendChild(hint);
+  updateBtn.onclick = () => {
+    const src = local.value.trim()
+      ? {type:'local_path', path:local.value.trim()}
+      : (git.value.trim()
+        ? {type:'git', repo_path:git.value.trim(), subpath:gitsub.value.trim() || undefined, ref:gitref.value.trim() || 'HEAD'}
+        : {type:'marketplace', provider:prov.value, repo:repo.value.trim() || undefined, skill_id:sid.value.trim() || a.name});
+    planOpsAndPreview('更新 ' + a.name, {action:'update', asset_type:'skill', key:a.path, target:opsTargetFor(a), source:src, allow_local_modified:allow.checked});
   };
-  unBtn.onclick = async () => {
-    if (STATIC) { status.textContent = '静态快照不支持写操作'; return; }
-    if (!WRITE_TOKEN) { status.textContent = '当前页面无写 token，写操作已禁用'; return; }
-    status.textContent = '生成卸载预览…';
-    const res = await writeApi('/api/ops/plan', {action:'uninstall', asset_type:'skill', target:{layer:a.layer, category:a.category, bot:a.bot, project:a.project, name:a.name}});
-    if (!res.ok) { pre.textContent = '计划失败：' + ((res.data && res.data.error) || ('HTTP ' + res.status)); return; }
-    status.textContent = '预览已生成（未落盘）';
-    showPlan(res.data);
-  };
-  confirmBtn.onclick = async () => {
-    if (!pending || !pending.plan_id || !pending.confirm_token) return;
-    status.textContent = '执行中…';
-    confirmBtn.disabled = true;
-    const res = await writeApi('/api/ops/execute', {action:pending.action, asset_type:pending.asset_type, target:pending.target, key:pending.target && pending.target.path, source:pending.source, confirm:true, plan_id:pending.plan_id, confirm_token:pending.confirm_token});
-    pre.textContent = JSON.stringify(res.data || res, null, 1);
-    status.textContent = res.ok ? '执行成功（可回滚）' : '执行失败';
-    confirmBtn.disabled = false;
-    confirmBtn.classList.add('hide');
-    if (res.ok) { try { state.data = await load(true); } catch(e) {} }
+  unBtn.onclick = () => {
+    planOpsAndPreview('卸载 ' + a.name, {action:'uninstall', asset_type:'skill', key:a.path, target:opsTargetFor(a)});
   };
   box.appendChild(section);
+}
+function renderOpsInstallForm(box, group) {
+  const section = el('div', 'mk-form');
+  section.appendChild(el('div', 'meta', '受控安装（本地路径 / 本地 Git / Marketplace；先 dry-run 预览，再明确确认）'));
+  if (STATIC) { section.appendChild(el('div', 'empty', '静态快照不支持写操作。')); box.appendChild(section); return; }
+  const kind = el('select');
+  kind.id = 'opsInstallKind';
+  [['local_path','本地路径'],['git','本地 Git 仓库'],['marketplace','Marketplace（skills.sh / anthropics）']].forEach(([v,label]) => { const o = el('option', null, label); o.value = v; kind.appendChild(o); });
+  const pathIn = el('input'); pathIn.type = 'text'; pathIn.placeholder = '本地源目录或 Git 仓库绝对路径';
+  pathIn.id = 'opsInstallPath';
+  const subIn = el('input'); subIn.type = 'text'; subIn.placeholder = 'Git 子路径（可选）';
+  subIn.id = 'opsInstallSubpath';
+  const refIn = el('input'); refIn.type = 'text'; refIn.value = 'HEAD';
+  refIn.id = 'opsInstallRef';
+  const provIn = el('select'); ['skills.sh','anthropics'].forEach(v => { const o = el('option', null, v); o.value = v; provIn.appendChild(o); });
+  provIn.id = 'opsInstallProvider';
+  const repoIn = el('input'); repoIn.type = 'text'; repoIn.placeholder = 'repo（skills.sh: owner/repo；anthropics 可留空）';
+  repoIn.id = 'opsInstallRepo';
+  const sidIn = el('input'); sidIn.type = 'text'; sidIn.placeholder = 'skill_id';
+  sidIn.id = 'opsInstallSkillId';
+  const nameIn = el('input'); nameIn.type = 'text'; nameIn.placeholder = '目标名称（默认读取 SKILL.md name）';
+  nameIn.id = 'opsInstallName';
+  const destSel = el('select');
+  destSel.id = 'opsInstallDest';
+  [['public_general','公共池 / general'],['public_external','公共池 / external'],['public_scenario','公共池 / scenario'],['public_learned','公共池 / learned'],['project','项目根'],['bot','Bot 私有']].forEach(([v,label]) => { const o = el('option', null, label); o.value = v; destSel.appendChild(o); });
+  const projIn = el('input'); projIn.type = 'text'; projIn.placeholder = '项目根绝对路径（选择项目时必填）';
+  projIn.id = 'opsInstallProject';
+  const botIn = el('input'); botIn.type = 'text'; botIn.placeholder = 'Bot 名称（选择 Bot 时必填）';
+  botIn.id = 'opsInstallBot';
+  const overwrite = el('input'); overwrite.type = 'checkbox';
+  overwrite.id = 'opsInstallOverwrite';
+  const owWrap = el('div'); owWrap.appendChild(overwrite); owWrap.appendChild(document.createTextNode(' 同名目标已存在时允许覆盖（先备份旧版本）'));
+  const gf = (label, node) => { const f = el('div', 'mk-field'); f.appendChild(el('label', null, label)); f.appendChild(node); section.appendChild(f); };
+  gf('来源类型', kind); gf('路径', pathIn); gf('Git 子路径', subIn); gf('Git ref', refIn);
+  gf('Marketplace Provider', provIn); gf('repo', repoIn); gf('skill_id', sidIn); gf('目标名称', nameIn);
+  gf('目标层级', destSel); gf('项目根', projIn); gf('Bot', botIn); gf('覆盖已有', owWrap);
+  const updateFields = () => {
+    const k = kind.value;
+    const isMarket = k === 'marketplace', isGit = k === 'git';
+    pathIn.parentElement.classList.toggle('hide', isMarket);
+    subIn.parentElement.classList.toggle('hide', !isGit);
+    refIn.parentElement.classList.toggle('hide', !isGit);
+    provIn.parentElement.classList.toggle('hide', !isMarket);
+    repoIn.parentElement.classList.toggle('hide', !isMarket);
+    sidIn.parentElement.classList.toggle('hide', !isMarket);
+    projIn.parentElement.classList.toggle('hide', destSel.value !== 'project');
+    botIn.parentElement.classList.toggle('hide', destSel.value !== 'bot');
+  };
+  kind.onchange = updateFields; destSel.onchange = updateFields; updateFields();
+  const bar = el('div', 'toolbar');
+  const planBtn = el('button', 'primary', '预览安装计划…');
+  planBtn.disabled = !WRITE_TOKEN;
+  bar.appendChild(planBtn);
+  if (!WRITE_TOKEN) bar.appendChild(el('span', 'meta', '无写 token，安装已禁用'));
+  section.appendChild(bar);
+  planBtn.onclick = () => {
+    const target = {};
+    const d = destSel.value;
+    if (d.startsWith('public_')) { target.layer = 'public'; target.category = d.split('_')[1]; }
+    else if (d === 'project') { target.layer = 'project'; target.project = projIn.value.trim(); }
+    else { target.layer = 'bot'; target.bot = botIn.value.trim(); }
+    if (nameIn.value.trim()) target.name = nameIn.value.trim();
+    const payload = {action:'install', asset_type:'skill', target, overwrite:overwrite.checked};
+    if (nameIn.value.trim()) payload.name = nameIn.value.trim();
+    if (kind.value === 'local_path') payload.source = {type:'local_path', path:pathIn.value.trim()};
+    else if (kind.value === 'git') payload.source = {type:'git', repo_path:pathIn.value.trim(), subpath:subIn.value.trim() || undefined, ref:refIn.value.trim() || 'HEAD'};
+    else payload.source = {type:'marketplace', provider:provIn.value, repo:repoIn.value.trim() || undefined, skill_id:sidIn.value.trim()};
+    planOpsAndPreview('安装 Skill', payload);
+  };
+  box.appendChild(section);
+}
+function renderOpsRecords(box) {
+  const section = el('div', 'mk-form');
+  const bar = el('div', 'toolbar');
+  bar.appendChild(el('div', 'meta', '操作记录与回滚（来自 ~/orca-archives/skill-installs/）'));
+  const refresh = el('button', null, '刷新记录');
+  refresh.disabled = STATIC;
+  bar.appendChild(refresh);
+  section.appendChild(bar);
+  const pre = el('pre', null, '点击记录右侧的“预览回滚”查看将恢复/删除的文件、备份与风险；确认后才执行。');
+  section.appendChild(pre);
+  const rows = el('div');
+  section.appendChild(rows);
+  box.appendChild(section);
+  const renderRows = () => {
+    rows.innerHTML = '';
+    const data = state.opsRecords;
+    if (!data) { rows.appendChild(el('div', 'empty', STATIC ? '静态快照不读取操作记录。' : '点击“刷新记录”加载操作记录。')); return; }
+    if (!data.ok) { rows.appendChild(el('div', 'empty', '加载失败：' + (data.error || '未知错误'))); return; }
+    const items = data.records || [];
+    if (!items.length) { rows.appendChild(el('div', 'empty', '暂无操作记录')); return; }
+    items.forEach(r => {
+      const line = el('div', 'anom ' + (r.status === 'success' ? 'info' : 'check'));
+      line.appendChild(el('span', 'sc', String(r.status || '?').toUpperCase()));
+      line.appendChild(el('span', 'sc', String(r.action || '?')));
+      line.appendChild(document.createTextNode((r.name || '?') + ' · ' + (r.record_id || '') + ' · ' + (r.completed_at || r.timestamp || '')));
+      if (r.error) line.appendChild(el('div', 'meta', '错误：' + r.error));
+      if (r.status === 'success' && r.rollback_available) {
+        const rb = el('button', null, '预览回滚此操作…');
+        rb.disabled = !WRITE_TOKEN;
+        rb.onclick = async () => {
+          if (!WRITE_TOKEN) return;
+          const res = await writeApi('/api/ops/plan', {action:'rollback', asset_type:'skill', record_id:r.record_id});
+          if (!res.ok || !res.data || !res.data.ok) {
+            showMessageModal('回滚预览失败', (res.data && (res.data.error || JSON.stringify(res.data))) || '未知错误');
+            return;
+          }
+          const planPre = el('pre', 'wide', formatOpsPlan(res.data));
+          pre.textContent = formatOpsPlan(res.data);
+          const cancel = el('button', null, '取消');
+          const confirm = el('button', 'primary', '明确确认并回滚');
+          confirm.disabled = !(res.data.can_execute && res.data.plan_id && res.data.confirm_token);
+          const modal = showModal('回滚 ' + (r.name || '?') + ' · 预览', planPre, [cancel, confirm]);
+          cancel.onclick = () => modal.close();
+          confirm.onclick = async () => {
+            confirm.disabled = true; cancel.disabled = true; confirm.textContent = '执行中…';
+            const execRes = await writeApi('/api/ops/execute', {action:'rollback', asset_type:'skill', record_id:r.record_id, confirm:true, plan_id:res.data.plan_id, confirm_token:res.data.confirm_token});
+            modal.close();
+            showResultModal('回滚 ' + (r.name || '?') + ' · 执行结果', execRes);
+            if (execRes.ok) {
+              state.opsRecords = null;
+              try { state.data = await load(true); } catch(e) {}
+              render();
+            }
+          };
+        };
+        line.appendChild(rb);
+      } else {
+        line.appendChild(el('div', 'meta', '该记录不可回滚（仅成功且仍有备份的操作可回滚）'));
+      }
+      rows.appendChild(line);
+    });
+  };
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    try {
+      const r = await fetch('/api/ops/records?limit=50');
+      state.opsRecords = await r.json();
+    } catch (e) { state.opsRecords = {ok:false, error:e.message}; }
+    refresh.disabled = false;
+    renderRows();
+  };
+  if (!STATIC && !state.opsRecords) {
+    fetch('/api/ops/records?limit=50').then(r => r.json()).then(j => { state.opsRecords = j; renderRows(); }).catch(e => { state.opsRecords = {ok:false, error:e.message}; renderRows(); });
+  } else {
+    renderRows();
+  }
 }
 function sourceCategoryLabel(c){ return ({local_source:'本地来源',bot_root:'Bot 根',project_root:'项目根',client_root:'客户端投影根',asset_config:'资产配置',market_index:'市场索引',market_provider:'市场 Provider'})[c] || c || '?'; }
 function sourceStatusLabel(s){ return ({available:'可用',missing:'缺失',unverified:'未验证',error:'错误'})[s] || s || '?'; }
@@ -2431,6 +2695,15 @@ function renderAssetsTab(){
   $('#marketView').classList.add('hide');
   renderAssetList();
   renderAssetDetail();
+  renderOpsSidePanel();
+}
+function renderOpsSidePanel(){
+  const box = $('#detail');
+  if (state.assetSel || state.tab !== 'assets') return;
+  box.innerHTML = '';
+  box.appendChild(el('h3', null, 'Skill 安装'));
+  renderOpsInstallForm(box);
+  renderOpsRecords(box);
 }
 function renderSourcesTab(){
   renderSourceNav();

@@ -15,6 +15,19 @@
 - 写安全：服务仍只监听 `127.0.0.1`；每次启动生成随机 token 注入页面，写端点必须带 `X-SkillManage-Token` 并通过 Host/Origin/Referer 同源检查，否则 403；出站网络只允许固定主机白名单（skills.sh、api.github.com、raw.githubusercontent.com、github.com archive 等）；写入先落同父临时目录再原子 rename，归档目录含 `manifest.json`（来源、commit、文件 sha256、旧版本备份、日志与状态）。
 - `--export` 静态快照与无 token 页面禁用市场写按钮；App 外壳 `main.swift` 本身不需要改动，写操作由页面 + 本地 `skill_market.py` 完成。
 
+## 资产页签受控写入（阶段 4）
+
+资产页签的「Skill 安装」表单与 Skill 详情里的操作入口，使用 `skill_ops.py` 的统一
+`OperationPlan` / `OperationRecord` 流程，先预览、后确认、再备份执行：
+
+- **来源**：本地路径、本地 Git 仓库（`git archive` 只读提取）以及 Marketplace（`skills.sh` / `anthropics`，复用既有白名单下载与校验，不执行远程脚本或命令）。
+- **预览字段**：目标层级与绝对路径、来源与脱敏 URL、版本/commit/tree_hash、文件数/大小、新增/修改/删除差异、风险与提示、计划备份位置、回滚动作、plan_id 与过期时间。
+- **确认与执行**：确认弹窗里显式点击「明确确认并执行」才会调用 `/api/ops/execute`；仍要求页面进程 token、同源检查和一次性 `confirm_token`。预览阶段不创建目标、归档或索引。
+- **更新**：可填写本地源、本地 Git 或 Marketplace（provider/repo/skill_id）；本地有改动或缺少可信安装基线时默认阻断，勾选「允许覆盖本地改动」后才生成可执行计划，旧版本仍先备份。
+- **卸载**：只删除 Skill 本层目录，不自动改客户端软链；先备份到 `~/orca-archives/skill-installs/` 再删除。
+- **记录与回滚**：未选中资产时显示操作记录（`GET /api/ops/records`），仅 `success` 且带备份的记录可「预览回滚」；回滚前校验操作后 tree_hash 未漂移、备份与 manifest 一致，回滚本身也会先备份当前状态。
+- **限制**：MCP/Plugin/Hook/CLI 及 enable/disable 明确返回只读/不支持；软链目标、公共池顶层、`ego-browser` 例外与路径穿越均拒绝写入；远程 Git URL 需后续单独评审扩展。
+
 - 窗口标题：`Skill 管理`，默认 1280×860，可缩放
 - 分栏与列宽：资产页左侧筛选栏、右侧详情栏各有可拖动分隔条（键盘 ←/→ 微调，Shift 加速，Home 复位）；表头和可见资产行的 6 列边界各提供 10px 拖动手柄，单元格不换行，窄窗口下表格区横向滚动、表头同步；布局保存在 `localStorage` 的 `skill-browser-layout`，只影响页面显示
 - 菜单：`视图 → 刷新页面 ⌘R`、`视图 → 重新扫描 ⇧⌘R`、`视图 → 显示日志 ⌘L`
