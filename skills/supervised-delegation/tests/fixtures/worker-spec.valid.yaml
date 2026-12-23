@@ -1,4 +1,5 @@
 schema_version: 1
+task_mode: supervised
 investigation_id: inv-example-001
 slice_id: S02
 instruction_version: 1
@@ -14,12 +15,67 @@ scope:
     timezone: "+07:00"
   allowed: [read_logs, read_metrics, read_only_queries]
   prohibited: [write_database, restart_service, export_sensitive_data]
-  query_budget: "Bounded aggregate queries and small samples; validate filters first."
+  query_budget: "At most 6 read-only aggregate queries and 2 bounded sample windows; validate filters first."
 input_evidence: [EP-001]
 deliverable: "Evidence Packet plus raw verifiable output under slices/S02/evidence/."
 checkpoints:
-  - "Report immediately if a key hypothesis is contradicted, scope changes, or a permission or safety block appears."
-  - "Stop at the agreed slice boundary and send worker_done once with the final Evidence Packet."
+  - id: worker_started
+    kind: startup_confirmation
+    when:
+      event: ack_received
+    inspect:
+      - "workers/<worker-id>/receipts/ack-001.yaml"
+      - "workers/<worker-id>/spec.yaml"
+    pass_condition: "ACK confirms instruction_version 1, scope, checkpoint plan, next checkpoint, and no unauthorized side effect."
+    on_miss: "Do not accept old-version or unacknowledged work as current; send one correction with a new instruction_version and wait."
+    next_action: "Record a coordinator receipt, sync Investigation State, and wait for evidence_packet_ready or a declared risk event."
+  - id: evidence_packet_ready
+    kind: stage_artifact
+    when:
+      event: evidence_packet_ready
+      artifact: "slices/S02/evidence-packet.yaml"
+    inspect:
+      - "slices/S02/evidence-packet.yaml"
+      - "slices/S02/evidence/"
+      - "slices/S02/report.md"
+    pass_condition: "Evidence Packet is readable, paths resolve, sample sizes and time window are explicit, and the finding is bounded to the slice question."
+    on_miss: "Do not treat partial output as complete; identify the smallest missing artifact and send a bounded correction or follow-up slice."
+    next_action: "Independently verify evidence, update hypotheses and gaps, then decide continue, challenge, redirect, or close."
+  - id: risk_budget_guard
+    kind: risk_budget
+    when:
+      event: risk_or_budget_warning
+    inspect:
+      - "slices/S02/report.md"
+      - "workers/<worker-id>/receipts/"
+      - "scope.query_budget and stop_conditions"
+    pass_condition: "Worker reports remaining budget, any blocker or scope risk, and the safe stopping point before exceeding limits."
+    on_miss: "Pause the affected work, ask the owner when authorization is missing, and do not expand scope or budget."
+    next_action: "Record the decision, narrow the slice, wait for owner input, or stop/retry without overlapping work."
+  - id: deadline_or_stall
+    kind: risk_budget
+    when:
+      event: stale_or_stalled
+      time: "2026-01-01T10:20:00+07:00"
+    inspect:
+      - "workers/<worker-id>/receipts/"
+      - "slices/S02/evidence/"
+      - "slices/S02/evidence-packet.yaml"
+    pass_condition: "Before the absolute deadline, either a new readable artifact or a structured status shows progress against the declared stage and budget."
+    on_miss: "Do not assume the worker stopped; perform one finite status/diagnostic check, then send a correction, stop/retry, or pause for owner."
+    next_action: "Record the receipt and state decision; continue only if there is new progress, otherwise close the slice as blocked or partial."
+  - id: closure_acceptance
+    kind: closure_acceptance
+    when:
+      event: worker_done
+      artifact: "slices/S02/evidence-packet.yaml"
+    inspect:
+      - "slices/S02/evidence-packet.yaml"
+      - "slices/S02/evidence/"
+      - "workers/<worker-id>/report.md"
+    pass_condition: "Bot independently verifies readable evidence, sample sizes, time zone and window, task identifiers, contradictions, and acceptance criteria; worker_done alone is insufficient."
+    on_miss: "Reject closure, keep Investigation State open, and return a bounded correction or minimal follow-up slice."
+    next_action: "Record the acceptance receipt, update state and final outcome, and only then close the investigation."
 report_events:
   - key_finding
   - hypothesis_contradicted
@@ -28,5 +84,5 @@ report_events:
 deadline: "2026-01-01T10:20:00+07:00"
 stop_conditions:
   - "Evidence slice is complete and written under the shared task_root (scope.task_root)."
-  - "Budget or deadline is exhausted; return partial evidence and stop reason."
+  - "Query budget, sample budget, or the absolute deadline is exhausted; return partial evidence and stop reason."
   - "Worker needs a decision or a safe stopping point; use ask and pause affected work."

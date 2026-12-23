@@ -15,6 +15,7 @@ from fixture_validate import (  # noqa: E402
     load_yaml_file,
     validate_archive,
     validate_builtin_templates,
+    validate_coordinator_receipt,
     validate_evidence_packet,
     validate_investigation_state,
     validate_worker_spec,
@@ -34,6 +35,15 @@ class ArchiveContractTests(unittest.TestCase):
         spec_text = (SKILL_DIR / "templates" / "worker-spec.yaml").read_text(encoding="utf-8")
         self.assertIn("shared task_root", spec_text)
         self.assertNotIn("shared evidence root", spec_text)
+        for checkpoint_id in ("worker_started", "evidence_packet_ready", "deadline_or_stall"):
+            self.assertIn(checkpoint_id, spec_text)
+        for checkpoint_kind in (
+            "startup_confirmation",
+            "stage_artifact",
+            "risk_budget",
+            "closure_acceptance",
+        ):
+            self.assertIn(checkpoint_kind, spec_text)
 
     def test_simple_task_boundary_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -43,6 +53,29 @@ class ArchiveContractTests(unittest.TestCase):
         self.assertIn("无需根据中间证据改变方向", text)
         self.assertIn("不创建 Investigation State", text)
         self.assertIn("不用本 Skill", text)
+
+    def test_checkpoint_contract_and_decision_table_are_documented(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        coordinator = (SKILL_DIR / "references" / "coordinator-protocol.md").read_text(encoding="utf-8")
+        worker = (SKILL_DIR / "references" / "worker-contract.md").read_text(encoding="utf-8")
+        for field in ("id", "when", "inspect", "pass_condition", "on_miss", "next_action"):
+            self.assertIn(field, skill)
+            self.assertIn(field, coordinator)
+            self.assertIn(field, worker)
+        for result in ("pass", "partial", "missed", "blocked", "contradicted"):
+            self.assertIn(f"`{result}`", coordinator)
+        for phrase in (
+            "不能只等 `worker_done`",
+            "stale",
+            "stalled",
+            "coordinator receipt",
+            "固定“每 N 分钟检查”",
+            "简单任务例外",
+            "task_mode: simple",
+        ):
+            self.assertIn(phrase, coordinator + "\n" + skill)
+        for phrase in ("ACK", "checkpoint plan", "结构化状态", "产物路径", "样本数", "预算消耗"):
+            self.assertIn(phrase, worker)
 
     def test_task_root_layout_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -135,6 +168,50 @@ class WorkerSpecFixtureTests(unittest.TestCase):
                 document["scope"]["task_root"] = root
                 errors = validate_worker_spec(document)
                 self.assertTrue(any(message in item for item in errors), errors)
+
+    def test_supervised_worker_spec_requires_checkpoints(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.valid.yaml")
+        document.pop("checkpoints")
+        errors = validate_worker_spec(document)
+        self.assertTrue(any("require at least one checkpoint" in item for item in errors), errors)
+
+    def test_three_required_checkpoint_kinds_pass(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.three-checkpoints.yaml")
+        self.assertEqual(validate_worker_spec(document), [])
+        ids = [item["id"] for item in document["checkpoints"]]
+        self.assertEqual(ids, ["worker_started", "evidence_packet_ready", "deadline_or_stall"])
+
+    def test_simple_task_exception_does_not_require_checkpoints(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.simple.yaml")
+        self.assertEqual(document["task_mode"], "simple")
+        self.assertEqual(validate_worker_spec(document), [])
+        document["checkpoints"] = []
+        self.assertEqual(validate_worker_spec(document), [])
+
+    def test_checkpoint_requires_all_contract_fields(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.three-checkpoints.yaml")
+        for key in ("id", "when", "inspect", "pass_condition", "on_miss", "next_action"):
+            with self.subTest(key=key):
+                candidate = load_yaml_file(FIXTURES / "worker-spec.three-checkpoints.yaml")
+                del candidate["checkpoints"][0][key]
+                errors = validate_worker_spec(candidate)
+                self.assertTrue(any("missing required keys" in item for item in errors), errors)
+
+    def test_checkpoint_when_requires_event_artifact_or_time(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.three-checkpoints.yaml")
+        document["checkpoints"][0]["when"] = {}
+        errors = validate_worker_spec(document)
+        self.assertTrue(any("event, artifact, time" in item for item in errors), errors)
+
+    def test_coordinator_receipt_fixture_validates(self):
+        document = load_yaml_file(FIXTURES / "coordinator-receipt.valid.yaml")
+        self.assertEqual(validate_coordinator_receipt(document), [])
+
+    def test_coordinator_receipt_requires_known_result(self):
+        document = load_yaml_file(FIXTURES / "coordinator-receipt.valid.yaml")
+        document["result"] = "unknown"
+        errors = validate_coordinator_receipt(document)
+        self.assertTrue(any("receipt.result" in item for item in errors), errors)
 
 
 class EvidencePacketFixtureTests(unittest.TestCase):

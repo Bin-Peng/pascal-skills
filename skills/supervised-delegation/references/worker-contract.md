@@ -11,6 +11,7 @@ Bot 每次只下发当前阶段的工作。派工前言必须提供切片契约�
 | 项 | 要求 |
 | --- | --- |
 | 标识 | `investigation_id`、`slice_id`、`instruction_version`；改向时递增版本 |
+| 模式 | `task_mode: supervised`（省略时默认）时 `checkpoints` 必填；简单任务例外写 `task_mode: simple` 且不要求检查点 |
 | 问题 | 这一片要验证或排除什么，关联哪些假设 |
 | 范围 | 环境、时间窗（含显式时区）、允许/禁止动作、查询或负载预算 |
 | 工作区 | 项目工作区 selector 或明确说明 `current` 仅用于协调者已在目标项目工作区的场景 |
@@ -18,10 +19,68 @@ Bot 每次只下发当前阶段的工作。派工前言必须提供切片契约�
 | 输入与交付 | 已有证据引用；要求的 Evidence Packet 和原始可核验输出 |
 | 事件 | 需要即时 `send` 上报的事件、需要 `ask` 暂停的事件 |
 | 停止 | 绝对截止时间、停止条件、预算耗尽与阻塞时的行为 |
+| 检查点 | `checkpoints` 是监督式任务的硬字段：至少一个，且每项必须含 `id`、`when`、`inspect`、`pass_condition`、`on_miss`、`next_action` |
 
 Worker 在局部任务内可自主选择工具、调整查询参数和处理普通错误，不为每个小步骤请示；未经 Bot 确认不得自行开始下一个重要切片、扩大授权或输出最终根因。
 
 字段兼容：`investigation_id` 是协议保留的任务逻辑 ID（沿用 `inv-<slug>` 格式，对应任务根，不是 Orca 执行侧的 `task.task_id`）。新包写 `scope.task_root`；既有包中的 `scope.evidence_root` 作为其历史别名兼容。
+
+### Checkpoint Plan（硬契约）
+
+监督式 Worker Spec 必须包含 `checkpoints`（至少一项）；仅满足简单任务例外的确定性、单步、无需中间证据改向任务可不填。Bot 在派工前把检查点写入 spec，并明确绝对截止时间、预算与停止条件；Worker 不得把“等 Bot 派发/完成时再说”当成默认计划。
+
+检查点覆盖四类场景，优先使用事件与产物触发，**不要求固定时间轮询**；时间只用于绝对截止时间或 stale/stalled 兜底：
+
+- **启动确认**：收到派工回执后核对指令版本、范围与下一检查点；
+- **阶段产物检查**：关键产物落盘后立即检查可读性、路径、样本量与口径；
+- **风险/预算检查**：预算阈值、授权风险、阻塞或方向变化时检查；
+- **收口验收**：收到 `worker_done` 或阶段候选交付时独立验收，不能把 Worker 的“已完成”当成目标完成。
+
+每个 checkpoint 的 `when` 可用 `event`、`artifact`、`time` 一项或组合；`inspect` 写明要回读的文件或字段（字符串或字符串列表）；`pass_condition` 是可判定条件；`on_miss` 是未通过时的纠偏；`next_action` 是检查后的下一步。推荐用 `kind` 标注 `startup_confirmation`、`stage_artifact`、`risk_budget`、`closure_acceptance`。
+
+完整示例见 `../templates/worker-spec.yaml`，至少包含：
+
+```yaml
+checkpoints:
+  - id: worker_started
+    kind: startup_confirmation
+    when:
+      event: ack_received
+    inspect:
+      - workers/<worker-id>/receipts/ack-001.yaml
+    pass_condition: "ACK confirms instruction_version, scope, checkpoint plan, and next checkpoint."
+    on_miss: "Send one correction with a new instruction_version and wait; do not accept old-version work."
+    next_action: "Record a coordinator receipt, sync Investigation State, and wait for the next event."
+  - id: evidence_packet_ready
+    kind: stage_artifact
+    when:
+      event: evidence_packet_ready
+      artifact: slices/S02/evidence-packet.yaml
+    inspect:
+      - slices/S02/evidence-packet.yaml
+      - slices/S02/evidence/
+    pass_condition: "Packet is readable; paths resolve; sample counts, time window, and finding scope are explicit."
+    on_miss: "Do not treat partial output as complete; request the smallest missing artifact."
+    next_action: "Independently verify evidence and decide continue, challenge, redirect, or close."
+  - id: deadline_or_stall
+    kind: risk_budget
+    when:
+      event: stale_or_stalled
+      time: "2026-01-01T10:20:00+07:00"
+    inspect:
+      - workers/<worker-id>/receipts/
+      - slices/S02/evidence/
+    pass_condition: "Before the absolute deadline, a readable artifact or structured status shows progress against budget."
+    on_miss: "Do not assume the worker stopped; run one finite status check, then correct, stop/retry, or pause for owner."
+    next_action: "Record the receipt and state decision; close as blocked or partial if there is no new progress."
+```
+
+### Worker ACK 与结构化汇报义务
+
+- **ACK**：收到派工或改向指令后，在某次可控检查点确认已应用版本、checkpoint plan、下一次检查点，以及当前是否有未完成的外部调用。
+- **到达检查点**：主动发送结构化状态，不以空泛百分比代替产物。至少写清：完成度所对应的具体产物路径、样本数/已覆盖范围、阻塞或失败、下一步、预算消耗与时间消耗；关键产物先落盘再发送。
+- **失败或改向**：检查点未通过、假设被推翻、范围/授权将变、预算或截止时间不足时，需要决策先用 `ask`、已有确定发现则用结构化 `send` 汇报，并先暂停受影响工作；在 Bot 回答前不自行扩大范围、改环境或继续重叠操作。
+- **停止**：完成切片、预算耗尽、阻塞或需要决策时，按停止条件返回 Evidence Packet 与部分证据；不把 `worker_done` 当成整个调查或用户目标已完成。
 
 ## 2. Evidence Packet（证据包）
 
@@ -62,6 +121,28 @@ Worker 在局部任务内可自主选择工具、调整查询参数和处理普�
 - **需要决策或授权**：用 `ask` 向 Bot 提问，暂停受影响操作并说明安全停点；不要自行扩大权限。相关但无依赖的安全工作可继续。
 - **收到改向指令**：核对 `instruction_version`、撤销哪些旧动作、新范围与停止条件；应用后在可控检查点发送 ACK（含已应用版本和当前状态）。在 ACK 前不得开始已废止的下一步；不可中断的外部调用要说明当前状态和预计安全停止点。
 - **切片完成或无法完成**：按运行时指南发送一次 `worker_done`，引用最终 Evidence Packet 和证据路径。`succeeded` 表示切片执行完成（即使结论是反例），`failed` 只表示无法完成且应附部分证据；它不是整个调查或用户目标的完成。
+
+## 3.1 检查点状态汇报格式
+
+当到达 `checkpoints` 中的任一项（尤其是 `evidence_packet_ready`、`risk_budget_guard`、`deadline_or_stall`）时，发送一条简短状态，至少包含：
+
+```yaml
+checkpoint_id: evidence_packet_ready
+instruction_version: 1
+status: partial                 # pass | partial | missed | blocked | contradicted
+artifacts:
+  - path: slices/S02/evidence-packet.yaml
+    state: written
+evidence:
+  samples: 12
+  window: "2026-01-01T10:00:00+07:00..10:10:00+07:00"
+blocking: "none"                # or concrete blocker / ask reference
+budget_used: "3/6 queries; 2/2 sample windows"
+next_step: "Bot to inspect packet and decide whether to challenge or close."
+next_checkpoint: "deadline_or_stall"
+```
+
+未到达检查点但出现关键发现、矛盾、风险或决策需求时，也按同一结构提前汇报，而不是等到 `worker_done`。没有新证据时不要制造空进度报告。
 
 ## 4. Worker 做 Challenge 时
 

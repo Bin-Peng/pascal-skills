@@ -1,0 +1,26 @@
+schema_version: 1
+task_mode: simple
+investigation_id: inv-example-001
+slice_id: S03
+instruction_version: 1
+question: "Read the single bounded status file and return its verified value."
+hypotheses: [H1]
+scope:
+  environment: "example-test-environment"
+  workspace: "path:<project-workspace>"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:15:00+07:00"
+    timezone: "+07:00"
+  allowed: [read_logs]
+  prohibited: [write_database, restart_service, export_sensitive_data]
+  query_budget: "One bounded read; no follow-up queries."
+input_evidence: []
+deliverable: "One verified value under slices/S03/evidence/."
+report_events:
+  - blocked_or_need_decision
+deadline: "2026-01-01T10:20:00+07:00"
+stop_conditions:
+  - "The single read is complete and the value is recorded."
+  - "The read fails or needs a decision; return the blocker and stop."

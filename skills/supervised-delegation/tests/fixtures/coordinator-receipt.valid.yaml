@@ -1,0 +1,18 @@
+schema_version: 1
+receipt_id: cr-001
+investigation_id: inv-example-001
+slice_id: S02
+task_id: "<actual-task-id>"
+dispatch_id: "<actual-dispatch-id>"
+checkpoint_id: evidence_packet_ready
+checkpoint_kind: stage_artifact
+checked_at: "2026-01-01T10:16:00+07:00"
+result: pass
+observed: "Evidence Packet and raw summary are readable; sample window and timezone match the spec."
+evidence_paths:
+  - "slices/S02/evidence-packet.yaml"
+  - "slices/S02/evidence/gateway-timeout-summary.md"
+next_action:
+  type: verify_evidence
+  summary: "Independently verify the packet, update state, and decide whether to challenge, redirect, or close."
+state_revision: 2

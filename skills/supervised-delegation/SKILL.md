@@ -32,7 +32,7 @@ Bot 对用户目标和最终验收负责，Harness 对当前阶段的证据切�
 2. **单步**：可以直接完成，或一次读取、一次复现、一次确定性修改即可验收。
 3. **无需根据中间证据改变方向**：不存在多源证据冲突、关键假设变化、持续采集或需要中途决策的依赖。
 
-简单任务不创建 Investigation State、不安排 Challenge、不要求完整 Evidence Packet 流程，也不为了流程完整而拆成多个 Task。任务一旦出现不确定性、范围变化、多源证据依赖或需要动态判断下一步，Bot 必须停下一次性路径，按监督式流程重新定义切片。
+简单任务不创建 Investigation State、不安排 Challenge、不要求完整 Evidence Packet 流程，也不要求 `checkpoints`，可用 `task_mode: simple` 明确标识；也不为了流程完整而拆成多个 Task。任务一旦出现不确定性、范围变化、多源证据依赖或需要动态判断下一步，Bot 必须停下一次性路径，按监督式流程重新定义切片。
 
 ## 进入监督式模式的判据
 
@@ -48,9 +48,9 @@ Bot 对用户目标和最终验收负责，Harness 对当前阶段的证据切�
 ## 核心闭环
 
 1. **初始化**：Bot 定义目标、验收、范围、权限、预算和任务根；创建或绑定唯一 Run，按需建立任务入口（如 `index.md`、`status.md`/`summary.md`），并为监督式任务建立 `state.yaml`。一个任务目录只有一个协调者。
-2. **下发切片**：Bot 用 `templates/worker-spec.yaml` 下发当前阶段，写明问题、范围、时间窗与显式时区、授权/禁止动作、任务根、上报事件、停止条件和绝对截止时间。
-3. **Harness 执行**：Worker 在局部任务内自主选择工具和处理普通错误；关键发现用 `send` 汇报，需要决策用 `ask` 并暂停受影响工作，按版本确认新指令，完成切片后发送一次 `worker_done`。
-4. **事件驱动核验**：Bot 处理直接投递的消息；如有 inbox 提示，按运行时指南排空可处理消息。Bot 核验原始证据、样本、时间口径和路径可达性，更新事实、假设、缺口和状态，再决定下一步。不要等所有 Worker 完成才重规划，也不要高频盲轮询。
+2. **下发切片**：Bot 用 `templates/worker-spec.yaml` 下发当前阶段，写明问题、范围、时间窗与显式时区、授权/禁止动作、任务根、上报事件、预算、停止条件、绝对截止时间，以及监督式任务必填的 `checkpoints`（`id`/`when`/`inspect`/`pass_condition`/`on_miss`/`next_action`）。检查点至少覆盖启动确认、阶段产物检查、风险/预算检查和收口验收；优先事件/产物触发，时间仅作 deadline/stale 兜底。
+3. **Harness 执行**：Worker 在局部任务内自主选择工具和处理普通错误；ACK 中确认 checkpoint plan 与下一检查点；到达检查点主动发送结构化状态（产物路径、样本数、阻塞、下一步、预算消耗），关键发现用 `send` 汇报，需要决策用 `ask` 并暂停受影响工作，按版本确认新指令，完成切片后发送一次 `worker_done`；失败或改向前先暂停，不自行扩大范围。
+4. **事件驱动核验**：Bot 处理直接投递的消息；收到 ACK、关键发现、Evidence Packet、`ask`、`worker_done` 时立即按对应 checkpoint 检查，不能只等 `worker_done`；如有 inbox 提示，按运行时指南排空可处理消息。Bot 按 checkpoint 的 `inspect` 和 `pass_condition` 回读原始证据、样本、时间口径和路径可达性，更新事实、假设、缺口和状态，再决定下一步。每次检查写 coordinator receipt 并同步 Investigation State。没有事件时只做有限检查（阶段截止、预算阈值、一次补偿性状态核对），定义 stale/stalled 后按结果纠偏、补派最小切片、暂停等待 owner、停止/重试或收口；不要高频盲轮询。
 5. **按需反证**：满足 Challenge 触发条件时另发最小反证任务；不是固定每轮都做。
 6. **预算与收口**：连续无新增有效证据时换方法或部分收口；完成独立验收后写 `reports/final.md`（或任务根 `final.md`）和 outcome。执行完成、证据得到、用户目标达成是三个不同结论。
 
@@ -59,6 +59,7 @@ Bot 对用户目标和最终验收负责，Harness 对当前阶段的证据切�
 - **Evidence Packet** 是 Worker 的结构化交付：必须关联 `investigation_id`、`slice_id`、`instruction_version`、`packet_id`、Run/Task/Dispatch（可用字段以运行时回执为准）、问题、范围/时间窗/时区、证据路径与样本量、`supports` / `contradicts` / `insufficient`、假设、不确定性、下一步和停止/等待原因。字段与规则见 `references/worker-contract.md`、`templates/evidence-packet.yaml`。
 - **字段兼容**：`investigation_id` 是协议保留字段，表示该任务根对应的逻辑任务 ID（沿用 `inv-<slug>` 格式，不等同于 Orca `task.task_id`）；任务根路径统一写 `scope.task_root`，历史 Evidence Packet 的 `scope.evidence_root` 可视为其别名。
 - **任务根布局**：`slices/<slice-id>/` 归档该切片的 `evidence-packet.yaml`、可选 `worker-spec.yaml`、`report.md` 与 `evidence/`；`workers/<worker-id>/` 归档 worker 的 `spec.yaml`、`report.md` 与 `receipts/`。这些目录按任务需要创建，不强制生成空文件，历史 `dispatch/` 等布局只在兼容旧任务时保留。
+- **Checkpoint 检查记录**：每次检查在 `workers/<worker-id>/receipts/`（或 `operations/`）写 coordinator receipt，记录时间、checkpoint id、检查结果（`pass` / `partial` / `missed` / `blocked` / `contradicted`）、证据路径和下一动作；同时递增并同步 `state.yaml`。模板见 `templates/coordinator-receipt.yaml`，决策表见 `references/coordinator-protocol.md`。
 - **Investigation State** 是 Bot 的业务决策记录，不是 Orca API 的替代品。Orca 的 Run/Task/Dispatch 是执行事实来源，原始证据是结论依据；两者冲突时先核对 Orca 并修正状态，保留所有恢复和推翻旧决策的日志。字段见 `templates/investigation-state.yaml`、`references/coordinator-protocol.md`。
 - 证据必须先落盘再发送。Bot 下发绝对任务根（`tasks/<project>/<task>/` 或 `tasks/_stable/<task>/`）；包内证据路径相对任务根书写。任务目录不是公共 Skill 目录；项目根可被 Git 管理，运行证据是否入库按项目规则决定，敏感/运行态证据放 `.gitignore` 排除目录。跨 Worktree/远程 Worker 必须使用已授权共享路径或可复现摘录。
 - 观察事实与因果判断分开记录；相关性不是根因。未查询、查询失败和结果为空必须区分，不能用“没找到”代替“已证实”。
@@ -98,7 +99,7 @@ Bot 按结果写回状态：`supports` 提高假设强度但仍保留边界；`c
 - `references/worker-contract.md`：Worker Spec、Evidence Packet、证据目录与 Worker 汇报义务。
 - `references/coordinator-protocol.md`：Investigation State、事件消费、ACK、Challenge、预算、恢复与验收。
 - `references/orca-integration.md`：运行时版本解析、命令职责边界、工作区与降级策略。
-- `templates/worker-spec.yaml`、`templates/evidence-packet.yaml`、`templates/investigation-state.yaml`：静态结构示例。
+- `templates/worker-spec.yaml`、`templates/coordinator-receipt.yaml`、`templates/evidence-packet.yaml`、`templates/investigation-state.yaml`：静态结构示例。
 - `tests/`：仅归档层使用的纯标准库离线校验与静态 fixtures；不随运行包安装，不调用 Orca、网络或真实环境。
 
 ## 结束前核对

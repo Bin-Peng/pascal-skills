@@ -39,7 +39,9 @@ workers:
     instruction_version: 1
     acked_version: 0
     phase: waiting_ack
+    current_checkpoint_id: worker_started
     next_checkpoint_due: "2026-01-01T10:20:00+07:00"
+    last_checkpoint_receipt_ref: null
     packet_refs: []
     receipt_ref: "operations/op-001.json"
 next_action:

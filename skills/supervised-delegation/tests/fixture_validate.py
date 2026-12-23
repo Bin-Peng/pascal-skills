@@ -75,8 +75,19 @@ NEXT_ACTIONS = {
     "wait_event",
     "ask_owner",
     "close",
+    "send_correction",
+    "stop_or_retry",
+    "partial_close",
 }
 PERMISSIONS = {"read_only", "authorized_change"}
+TASK_MODES = {"simple", "supervised"}
+CHECKPOINT_KINDS = {
+    "startup_confirmation",
+    "stage_artifact",
+    "risk_budget",
+    "closure_acceptance",
+}
+CHECKPOINT_RESULTS = {"pass", "partial", "missed", "blocked", "contradicted"}
 
 
 class _YamlSubsetParser:
@@ -484,6 +495,126 @@ def _check_id_list(value: Any, where: str, errors: list[str], pattern: re.Patter
         seen.add(item)
 
 
+def _check_nonempty_string_list(value: Any, where: str, errors: list[str]) -> None:
+    if not isinstance(value, list) or not value or not all(_is_nonempty_string(item) for item in value):
+        errors.append(f"{where}: must be a non-empty list of non-empty strings")
+
+
+def _check_relative_path(value: Any, where: str, errors: list[str]) -> None:
+    if not _is_nonempty_string(value):
+        errors.append(f"{where}: must be a non-empty relative path")
+        return
+    if value.startswith("/") or "\\" in value or ".." in Path(value).parts:
+        errors.append(f"{where}: path must be relative and must not escape the task root")
+
+
+def _check_inspect(value: Any, where: str, errors: list[str]) -> None:
+    if _is_nonempty_string(value):
+        return
+    if not isinstance(value, list) or not value or not all(_is_nonempty_string(item) for item in value):
+        errors.append(f"{where}: must be a non-empty string or a non-empty list of non-empty strings")
+
+
+def _check_checkpoint_when(value: Any, where: str, errors: list[str]) -> None:
+    if not isinstance(value, dict):
+        errors.append(f"{where}: must be a mapping with at least one of event, artifact, time")
+        return
+    unknown = sorted(set(value) - {"event", "artifact", "time"})
+    if unknown:
+        errors.append(f"{where}: unknown trigger keys {unknown}")
+    if not any(key in value for key in ("event", "artifact", "time")):
+        errors.append(f"{where}: must define at least one of event, artifact, time")
+    for key in ("event", "artifact"):
+        if key in value and not _is_nonempty_string(value[key]):
+            errors.append(f"{where}.{key}: must be a non-empty string")
+    if "time" in value:
+        _check_iso_timestamp(value["time"], f"{where}.time", errors)
+
+
+def _check_checkpoints(value: Any, where: str, errors: list[str]) -> None:
+    if not isinstance(value, list) or not value:
+        errors.append(f"{where}: must be a non-empty list of checkpoint mappings")
+        return
+    seen_ids: set[str] = set()
+    for index, checkpoint in enumerate(value):
+        checkpoint_where = f"{where}[{index}]"
+        required = {
+            "id",
+            "when",
+            "inspect",
+            "pass_condition",
+            "on_miss",
+            "next_action",
+        }
+        if not _required_mapping(checkpoint, checkpoint_where, required, errors):
+            continue
+        checkpoint_id = checkpoint["id"]
+        if not _is_nonempty_string(checkpoint_id):
+            errors.append(f"{checkpoint_where}.id: must be a non-empty string")
+        elif checkpoint_id in seen_ids:
+            errors.append(f"{checkpoint_where}.id: duplicate checkpoint id {checkpoint_id!r}")
+        else:
+            seen_ids.add(checkpoint_id)
+        if "kind" in checkpoint and checkpoint["kind"] not in CHECKPOINT_KINDS:
+            errors.append(f"{checkpoint_where}.kind: must be one of {sorted(CHECKPOINT_KINDS)}")
+        _check_checkpoint_when(checkpoint["when"], f"{checkpoint_where}.when", errors)
+        _check_inspect(checkpoint["inspect"], f"{checkpoint_where}.inspect", errors)
+        for key in ("pass_condition", "on_miss", "next_action"):
+            if not _is_nonempty_string(checkpoint[key]):
+                errors.append(f"{checkpoint_where}.{key}: must be a non-empty string")
+
+
+def validate_coordinator_receipt(document: Any) -> list[str]:
+    errors: list[str] = []
+    required = {
+        "schema_version",
+        "receipt_id",
+        "investigation_id",
+        "slice_id",
+        "checked_at",
+        "checkpoint_id",
+        "result",
+        "observed",
+        "evidence_paths",
+        "next_action",
+        "state_revision",
+    }
+    if not _required_mapping(document, "receipt", required, errors):
+        return errors
+    if document["schema_version"] != 1:
+        errors.append("receipt.schema_version: must be 1")
+    if not _is_nonempty_string(document["receipt_id"]):
+        errors.append("receipt.receipt_id: must be a non-empty string")
+    if not _is_nonempty_string(document["investigation_id"]) or not INVESTIGATION_ID.fullmatch(document["investigation_id"]):
+        errors.append("receipt.investigation_id: must match inv-<slug>")
+    if not _is_nonempty_string(document["slice_id"]) or not SLICE_ID.fullmatch(document["slice_id"]):
+        errors.append("receipt.slice_id: must match S<digits>")
+    _check_iso_timestamp(document["checked_at"], "receipt.checked_at", errors)
+    if not _is_nonempty_string(document["checkpoint_id"]):
+        errors.append("receipt.checkpoint_id: must be a non-empty string")
+    if "checkpoint_kind" in document and document["checkpoint_kind"] not in CHECKPOINT_KINDS:
+        errors.append(f"receipt.checkpoint_kind: must be one of {sorted(CHECKPOINT_KINDS)}")
+    if document["result"] not in CHECKPOINT_RESULTS:
+        errors.append(f"receipt.result: must be one of {sorted(CHECKPOINT_RESULTS)}")
+    if not _is_nonempty_string(document["observed"]):
+        errors.append("receipt.observed: must be a non-empty string")
+    paths = document["evidence_paths"]
+    if not isinstance(paths, list) or not paths:
+        errors.append("receipt.evidence_paths: must be a non-empty list of relative paths")
+    else:
+        for index, path in enumerate(paths):
+            _check_relative_path(path, f"receipt.evidence_paths[{index}]", errors)
+    next_action = document["next_action"]
+    if _required_mapping(next_action, "receipt.next_action", {"type", "summary"}, errors):
+        if next_action["type"] not in NEXT_ACTIONS:
+            errors.append(f"receipt.next_action.type: must be one of {sorted(NEXT_ACTIONS)}")
+        if not _is_nonempty_string(next_action["summary"]):
+            errors.append("receipt.next_action.summary: must be a non-empty string")
+    if not _is_integer(document["state_revision"]) or document["state_revision"] < 1:
+        errors.append("receipt.state_revision: must be a positive integer")
+    return errors
+
+
 def validate_evidence_packet(document: Any) -> list[str]:
     errors: list[str] = []
     required = {
@@ -647,7 +778,6 @@ def validate_worker_spec(document: Any) -> list[str]:
         "scope",
         "input_evidence",
         "deliverable",
-        "checkpoints",
         "report_events",
         "deadline",
         "stop_conditions",
@@ -656,6 +786,9 @@ def validate_worker_spec(document: Any) -> list[str]:
         return errors
     if document["schema_version"] != 1:
         errors.append("spec.schema_version: must be 1")
+    task_mode = document.get("task_mode", "supervised")
+    if task_mode not in TASK_MODES:
+        errors.append(f"spec.task_mode: must be one of {sorted(TASK_MODES)}")
     if not _is_nonempty_string(document["investigation_id"]) or not INVESTIGATION_ID.fullmatch(document["investigation_id"]):
         errors.append("spec.investigation_id: must match inv-<slug>")
     if not _is_nonempty_string(document["slice_id"]) or not SLICE_ID.fullmatch(document["slice_id"]):
@@ -696,10 +829,16 @@ def validate_worker_spec(document: Any) -> list[str]:
     _check_id_list(document["input_evidence"], "spec.input_evidence", errors)
     if not _is_nonempty_string(document["deliverable"]):
         errors.append("spec.deliverable: must be a non-empty string")
-    for key in ("checkpoints", "report_events", "stop_conditions"):
-        value = document[key]
-        if not isinstance(value, list) or not value or not all(_is_nonempty_string(item) for item in value):
-            errors.append(f"spec.{key}: must be a non-empty list of strings")
+    checkpoints = document.get("checkpoints")
+    if task_mode == "supervised":
+        if not checkpoints:
+            errors.append("spec.checkpoints: supervised specs require at least one checkpoint")
+        else:
+            _check_checkpoints(checkpoints, "spec.checkpoints", errors)
+    elif checkpoints is not None and checkpoints != []:
+        _check_checkpoints(checkpoints, "spec.checkpoints", errors)
+    for key in ("report_events", "stop_conditions"):
+        _check_nonempty_string_list(document[key], f"spec.{key}", errors)
     _check_iso_timestamp(document["deadline"], "spec.deadline", errors)
     return errors
 
@@ -885,6 +1024,12 @@ def validate_investigation_state(document: Any) -> list[str]:
             if worker["phase"] == "waiting_ack" and worker["acked_version"] >= worker["instruction_version"]:
                 errors.append(f"{where}: waiting_ack requires acked_version < instruction_version")
             _check_iso_timestamp(worker["next_checkpoint_due"], f"{where}.next_checkpoint_due", errors)
+            if "current_checkpoint_id" in worker and not _is_nonempty_string(worker["current_checkpoint_id"]):
+                errors.append(f"{where}.current_checkpoint_id: must be a non-empty string")
+            if "last_checkpoint_receipt_ref" in worker:
+                receipt = worker["last_checkpoint_receipt_ref"]
+                if receipt is not None:
+                    _check_relative_path(receipt, f"{where}.last_checkpoint_receipt_ref", errors)
             _check_id_list(worker["packet_refs"], f"{where}.packet_refs", errors)
             if isinstance(worker["receipt_ref"], str):
                 if worker["receipt_ref"].startswith("/") or ".." in Path(worker["receipt_ref"]).parts:
@@ -988,6 +1133,7 @@ def validate_archive(skill_dir: Path) -> list[str]:
         "references/coordinator-protocol.md",
         "references/orca-integration.md",
         "templates/worker-spec.yaml",
+        "templates/coordinator-receipt.yaml",
         "templates/evidence-packet.yaml",
         "templates/investigation-state.yaml",
     ]
@@ -1003,6 +1149,7 @@ def validate_builtin_templates(skill_dir: Path) -> list[str]:
     errors: list[str] = []
     checks = [
         ("templates/worker-spec.yaml", validate_worker_spec),
+        ("templates/coordinator-receipt.yaml", validate_coordinator_receipt),
         ("templates/evidence-packet.yaml", validate_evidence_packet),
         ("templates/investigation-state.yaml", validate_investigation_state),
     ]

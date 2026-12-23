@@ -51,6 +51,7 @@ ORCA="${ORCA_CLI_COMMAND:-orca}"
 ## 4. 事件循环与恢复要点
 
 - 正常路径是事件驱动：Bot 派工后结束本轮，等待报告、`ask` 或停止通知唤醒；收到 inbox 提示时按指南排空当前可处理邮件。即时消息消费和本地状态写入不是原子事务，恢复时要核对 Run/Task/Dispatch、未确认操作、已存证据和消息状态。
+- 收到 ACK、关键发现、Evidence Packet、`ask` 或 `worker_done` 时，按 Worker Spec 的 `checkpoints` 立即检查并写 coordinator receipt；无事件时只按 checkpoint 的 deadline/stale 条件做有限检查，不把 `worker-read` 当轮询。
 - `send` 的接收回执不等于 Worker 已读；指令生效必须有 Worker 确认（ACK）或官方提供的等价确认。ACK 前 Bot 标记 `waiting_ack`，不按新版验收旧结果。
 - 超时、失联、长时间无输出不能证明 Worker 已停止。按官方状态核对、有限诊断、等待、停止、释放或 retry 的顺序处理；不使用全局 reset，不关闭无关 terminal。
 - 创建/发送回执未知时先核对；若版本提供幂等请求 ID，只复用原 request ID 和原参数重试，不用新参数盲目重复。

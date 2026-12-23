@@ -1,0 +1,62 @@
+schema_version: 1
+task_mode: supervised
+investigation_id: inv-example-001
+slice_id: S02
+instruction_version: 1
+question: "Which evidence explains the observed timeout pattern within the bounded window?"
+hypotheses: [H1, H2]
+scope:
+  environment: "example-test-environment"
+  workspace: "path:<project-workspace>"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:15:00+07:00"
+    timezone: "+07:00"
+  allowed: [read_logs, read_metrics, read_only_queries]
+  prohibited: [write_database, restart_service, export_sensitive_data]
+  query_budget: "At most 6 read-only aggregate queries and 2 bounded sample windows."
+input_evidence: [EP-001]
+deliverable: "Evidence Packet plus raw verifiable output under slices/S02/evidence/."
+checkpoints:
+  - id: worker_started
+    kind: startup_confirmation
+    when:
+      event: ack_received
+    inspect:
+      - "workers/<worker-id>/receipts/ack-001.yaml"
+    pass_condition: "ACK confirms instruction_version, scope, checkpoint plan, and next checkpoint."
+    on_miss: "Send one correction with a new instruction_version and wait."
+    next_action: "Record the receipt, sync state, and wait for the next event."
+  - id: evidence_packet_ready
+    kind: stage_artifact
+    when:
+      event: evidence_packet_ready
+      artifact: "slices/S02/evidence-packet.yaml"
+    inspect:
+      - "slices/S02/evidence-packet.yaml"
+      - "slices/S02/evidence/"
+    pass_condition: "Packet is readable, paths resolve, and sample size, time window, and finding scope are explicit."
+    on_miss: "Request the smallest missing artifact and do not mark the slice complete."
+    next_action: "Independently verify evidence and decide continue, challenge, redirect, or close."
+  - id: deadline_or_stall
+    kind: risk_budget
+    when:
+      event: stale_or_stalled
+      time: "2026-01-01T10:20:00+07:00"
+    inspect:
+      - "workers/<worker-id>/receipts/"
+      - "slices/S02/evidence/"
+    pass_condition: "Before the absolute deadline, a readable artifact or structured status shows progress."
+    on_miss: "Run one finite status check, then correct, stop/retry, or pause for owner."
+    next_action: "Record the receipt and state decision; close as blocked or partial without new progress."
+report_events:
+  - key_finding
+  - hypothesis_contradicted
+  - scope_change
+  - blocked_or_need_decision
+deadline: "2026-01-01T10:20:00+07:00"
+stop_conditions:
+  - "Evidence slice is complete and written under the shared task_root (scope.task_root)."
+  - "Budget or deadline is exhausted; return partial evidence and stop reason."
+  - "Worker needs a decision or a safe stopping point; use ask and pause affected work."

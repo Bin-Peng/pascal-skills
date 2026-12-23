@@ -46,7 +46,7 @@ Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<proj
   workers/<worker-id>/             # 按 worker 组织的运行材料（Bot 写，按需创建）
     spec.yaml                      # 该 worker 的权威 spec/派工契约
     report.md                      # 该 worker 的报告归档
-    receipts/                      # 启动、ACK、停止、完成等回执
+    receipts/                      # 启动、ACK、检查点、停止、完成等回执
   final.md                         # 收口后由 Bot 写入的最终交付与未验项
 ```
 
@@ -58,6 +58,7 @@ Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<proj
 - `operations/`：派工、改指令、恢复等操作意图与实际回执。
 - `slices/<slice-id>/`：切片级工作区。`evidence-packet.yaml` 是本切片 Evidence Packet；`worker-spec.yaml` 是可选的只读 spec 副本；`report.md` 是切片摘要；`evidence/` 仅供 Worker 写本切片原始证据。不同 `slice_id` 不互写。历史项目使用 `evidence/<slice-id>/` 时，可保留该布局并由 Evidence Packet 的 `evidence/<slice-id>/...` 相对路径引用。
 - `workers/<worker-id>/`：Worker 级运行材料，由 Bot 写入。`spec.yaml` 是该 worker 的权威派工契约，`report.md` 是报告归档，`receipts/` 存放启动、ACK、停止、完成等原始回执；`state.yaml` 的 `receipt_ref` 可指向 `workers/<worker-id>/receipts/...` 或任务根 `operations/...`。一个 slice 可对应多个 worker，因此 `slices/` 与 `workers/` 是独立维度。
+- 每次检查点检查另写一条 coordinator receipt，推荐位于 `workers/<worker-id>/receipts/checkpoint-<receipt-id>.yaml`，结构见 `../templates/coordinator-receipt.yaml`；它是 Bot 的检查记录，不是 Orca 的 API 回执，也不是 Worker 的 `worker_done`。
 - **字段兼容**：Evidence Packet 的 `investigation_id` 保留为任务根对应的逻辑任务 ID（沿用 `inv-<slug>` 格式），不是 Orca 的 `task.task_id`；`scope.task_root` 是正式路径字段，历史 `scope.evidence_root` 读取时视为其别名，同时出现时必须一致。
 
 | 产物 | 推荐位置 | 写入/归档者 |
@@ -72,7 +73,7 @@ Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<proj
 
 ## 4. Investigation State 与持久化
 
-状态至少包含：`schema_version`、`investigation_id`、Run/协调者引用、递增 `revision`、`status`、`goal`、`acceptance`、`scope`、`budget`、`confirmed_facts`、`hypotheses`、`evidence_gaps`、`workers`（含 `slice_id`/`task_id`/`dispatch_id`/`instruction_version`/`acked_version`/`phase`/`receipt_ref`）、`next_action`、`processed_events`、`pending_operations`、停止/等待原因和 `outcome`。模板中的字段是内部协议，不是 Orca API 字段。
+状态至少包含：`schema_version`、`investigation_id`、Run/协调者引用、递增 `revision`、`status`、`goal`、`acceptance`、`scope`、`budget`、`confirmed_facts`、`hypotheses`、`evidence_gaps`、`workers`（含 `slice_id`/`task_id`/`dispatch_id`/`instruction_version`/`acked_version`/`phase`/`current_checkpoint_id`/`next_checkpoint_due`/`last_checkpoint_receipt_ref`/`receipt_ref`）、`next_action`、`processed_events`、`pending_operations`、停止/等待原因和 `outcome`。模板中的字段是内部协议，不是 Orca API 字段。
 
 写状态时必须遵守：
 
@@ -91,8 +92,8 @@ Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<proj
 1. **首次进入**：定义目标、验收、范围、授权和预算；创建或绑定唯一 Run；写初始 `state.yaml`。
 2. **选择下一切片**：优先缩小关键证据缺口；在并发预算内可同时派发独立切片，有依赖的证据顺序执行。
 3. **派工**：创建 Task 并采用版本匹配的监督式 dispatch；保存实际 Run/Task/Dispatch ID、指令版本、回执和检查点时间。`worker_done` 是新任务/后续任务，不是复用旧完成事件。
-4. **等待事件**：派工后 Bot 结束本轮模型执行，等待 Orca 的报告、提问或停止通知唤醒；结束 turn 不等于结束调查。收到 inbox 提示时按运行时指南排空当前可处理消息。
-5. **核验与重规划**：关键证据到达即可重规划，不必等所有 Worker 完成；回读证据，核对路径、样本量、时间口径、复现步骤以及任务实例、分区/日期、时间范围和环境等任务标识，再更新事实/假设/缺口。没有新有效证据时不要重复同一查询。
+4. **等待事件**：派工后 Bot 结束本轮模型执行，等待 Orca 的报告、提问或停止通知唤醒；结束 turn 不等于结束调查。收到 inbox 提示时按运行时指南排空当前可处理消息。收到 ACK、关键发现、Evidence Packet、`ask` 或 `worker_done` 时立即按对应 checkpoint 检查，不能只等 `worker_done`，详见 5.2。
+5. **核验与重规划**：关键证据到达即可重规划，不必等所有 Worker 完成；按 checkpoint 的 `inspect` 与 `pass_condition` 回读证据，核对路径、样本量、时间口径、复现步骤以及任务实例、分区/日期、时间范围和环境等任务标识，再更新事实/假设/缺口；每次检查写 coordinator receipt 并同步 `state.yaml`，详见 5.4。没有新有效证据时不要重复同一查询。
 6. **收口**：验收通过、预算耗尽、不可恢复阻塞或用户取消时进入收口，按第 9 节处理。
 
 事件与 CLI 的职责边界见 `orca-integration.md`：
@@ -101,6 +102,74 @@ Bot 在派工前确定并下发一个绝对任务根。正式根是 `tasks/<proj
 - `ask` 用于需要决策/授权的事项；Worker 对受影响工作暂停，Bot 在原权限内回答或转 owner。
 - `worker_done` 只表示当前 Dispatch 完成或失败；Bot 必须独立验收，不能等同于用户目标完成。
 - `worker-read` 只在必要时有限诊断；`worker-stop` / `worker-release` 后必须核对实际状态；`worker-start --retry-of` 只在确认原尝试无重叠外部动作时使用。
+
+### 5.1 Checkpoint Plan（派工前硬契约）
+
+- **硬字段**：监督式 Worker Spec 必须包含 `checkpoints`（至少一个）。简单任务例外（同时满足确定性、单步、无需根据中间证据改变方向）可不提供；若采用简单任务路径，spec 明确写 `task_mode: simple`，不得把不确定任务伪装成简单任务。
+- **每项至少包含**：`id`、`when`（`event` / `artifact` / `time` 一项或组合）、`inspect`（检查对象）、`pass_condition`、`on_miss`、`next_action`。推荐加 `kind` 标注检查类型。
+- **明确区分四类检查**：
+  - **启动确认 `startup_confirmation`**：核对 ACK、指令版本、范围、下一检查点与当前安全状态；
+  - **阶段产物检查 `stage_artifact`**：关键产物（如 Evidence Packet）落盘后核对可读性、路径、样本量、口径与时间窗；
+  - **风险/预算检查 `risk_budget`**：核对预算消耗、授权/安全阻塞、假设被推翻或需要改向的信号；
+  - **收口验收 `closure_acceptance`**：收到 `worker_done` 或候选最终产物后由 Bot 独立验收，不能把 Worker 自称完成当成目标完成。
+- **派工前必须同时写入**：绝对截止时间（含显式时区）、查询/样本/并发等预算、停止条件、允许/禁止动作、事件上报与 `ask` 暂停条件；不要让 spec 只写“等 worker 完成”。
+- **触发原则**：优先事件与产物触发，**不要求固定“每 N 分钟检查”**；`when.time` 只作为绝对截止时间或 stale/stalled 兜底，不得把定时轮询写成硬规则。
+
+完整结构见 `../templates/worker-spec.yaml`，其中至少包含 `worker_started`、`evidence_packet_ready`、`deadline_or_stall` 三类检查点，并可扩展 `risk_budget_guard` 与 `closure_acceptance`。
+
+### 5.2 事件到达时的检查
+
+事件到达后立即核对对应 checkpoint，不等所有 Worker 完成，也不把事件文本本身当成证据：
+
+| 到达事件 | 立即检查 |
+| --- | --- |
+| ACK | 启动确认：`instruction_version`、范围、checkpoint plan、下一检查点、是否有未完成外部动作 |
+| 关键发现 / 矛盾 | 阶段产物与风险检查：证据路径是否可读、样本与时间口径、是否推翻假设或需要改向 |
+| Evidence Packet ready | 阶段产物检查：回读 packet 与原始证据，核对路径、样本量、时间窗/时区、任务标识与 finding 边界 |
+| `ask` | 风险/授权检查：在原权限内回答；超权限转 owner 并暂停受影响工作，不扩权 |
+| `worker_done` | 收口验收：独立核验证据与验收标准；`succeeded` 只表示当前切片完成，不代表用户目标完成 |
+
+到达检查点但未收到事件时，Worker 也应主动发送结构化状态（产物路径、样本数、阻塞、下一步、预算消耗）；Bot 收到后按同一规则检查。
+
+### 5.3 无事件时的有限检查与 stale/stalled
+
+禁止高频盲轮询，也禁止把持续读取终端当监督。没有事件时，只允许以下**有限检查**，且每次检查都必须有明确 checkpoint 依据并留下 receipt：
+
+1. 到达 spec 中某个 `when.time`（阶段截止或绝对截止时间）；
+2. 到达声明的预算阈值（查询数、样本量、切片数或并发预算）；
+3. 一次补偿性状态核对（仅限已声明 `deadline_or_stall` checkpoint，且检查前先确认没有待处理事件）。
+
+若运行环境没有可靠的定时唤醒，不得只在 prompt 中声称“超时自动检查”；应使用短 Task、显式等待或人工恢复，并在 `state.yaml` 中写明等待原因。
+
+**stale 与 stalled 的定义**：
+
+- **stale**：自上次 coordinator receipt 后，没有新的可读产物、结构化状态、ACK、关键发现、`ask` 或 `worker_done`，且已超过该 checkpoint 声明的 `when.time` 或 spec/state 中显式约定的 stale 阈值；
+- **stalled**：连续两次有限检查仍 stale，或错过下一检查点/绝对截止时间且没有 `ask`/状态说明，或只有重复空状态而没有新增产物、样本或决策信号。
+
+检查后的动作必须落到以下之一：`send` 纠偏（带递增 `instruction_version`）、补派最小切片、暂停并等待 owner（`ask` / `waiting_owner`）、停止/重试（先核对实际状态，禁止重叠重试）、或收口（`partial` / `blocked` / `cancelled`）。一次 stale 不能证明 Worker 已停止；stalled 后也要按运行时指南核对状态再决定停止、重试或关闭。
+
+### 5.4 Coordinator Receipt 与 Investigation State 同步
+
+每次检查写一条 coordinator receipt（模板 `../templates/coordinator-receipt.yaml`），至少包含：
+
+- `checked_at`（含显式时区的绝对时间）；
+- `checkpoint_id` 与可选 `checkpoint_kind`；
+- `result`：`pass` / `partial` / `missed` / `blocked` / `contradicted`；
+- `evidence_paths`：实际回读的相对证据路径，不能只写事件名；
+- `next_action`：检查后的具体动作；
+- `observed` 与 `state_revision`：观察摘要和对应的状态版本。
+
+写出 receipt 后，Bot 在同一轮状态更新中原子递增 `state.yaml` 的 `revision`，同步更新对应 worker 的 `current_checkpoint_id`、`next_checkpoint_due`、`last_checkpoint_receipt_ref`、`phase` 与 `next_action`；有方向变化、停止、重试或收口时追加 `decisions.jsonl`。不能只写 receipt 而不更新 state，也不能只改 state 而缺失检查证据。
+
+### 5.5 检查点决策表
+
+| 结果 | 含义 | Coordinator 动作 |
+| --- | --- | --- |
+| `pass` | 条件满足，证据可回读且口径一致 | 记录 receipt 并同步 state；推进到下一 checkpoint，或仅在独立验收通过后收口 |
+| `partial` | 有部分可读产物，但缺口、样本或范围不足 | 保留已得证据；`send` 纠偏补最小缺口，或补派最小切片；不得按完成验收 |
+| `missed` | 未产出、超过检查点、缺失路径/字段或条件未达成 | 先做有限状态核对；`send` 纠偏或补派最小切片；必要时停止/重试；不得直接假设 Worker 已停止 |
+| `blocked` | 缺权限、环境故障、预算耗尽或需 owner 决策 | 暂停受影响工作；在原权限内缩小切片，超权限则 `ask`/`waiting_owner`；不扩权、不编造结论 |
+| `contradicted` | 新证据推翻当前假设或既定方向 | 立即停止受影响方向，记录反证与替代解释，更新假设/缺口，改向或另派最小反证切片 |
 
 ## 6. 指令版本与 ACK
 
