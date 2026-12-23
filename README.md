@@ -73,7 +73,7 @@ bash skills/wikipara/tests/run_all.sh
 bash skills/skill-management/scripts/skill-audit.sh --source "$PWD/skills"
 ```
 
-`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目）、阶段 1/2 统一资产/来源视图、阶段 3 统一 Marketplace Provider / 只读更新候选（`/api/providers`、`/api/provider/*`），以及阶段 4 受控 Skill 写入计划/确认/备份/回滚（`/api/ops/*`，默认 dry-run + 一次性确认 token）；`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
+`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目）、阶段 1/2 统一资产/来源视图、阶段 3 统一 Marketplace Provider / 只读更新候选（`/api/providers`、`/api/provider/*`），以及阶段 4 受控 Skill 写入（本地路径 / 本地 Git / skills.sh / anthropics 的安装、更新、卸载与记录回滚；`/api/ops/*` 默认 dry-run，先预览目标/来源/文件差异/风险/备份位置，再以一次性 `confirm_token` 明确确认执行）。写入前自动备份到 `~/orca-archives/skill-installs/`，失败自动恢复并保留脱敏操作记录；MCP/Plugin/Hook/CLI 与 enable/disable 明确保持只读/不支持。`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 

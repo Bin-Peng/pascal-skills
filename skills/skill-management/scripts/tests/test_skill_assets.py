@@ -2,10 +2,14 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
@@ -1648,6 +1652,348 @@ class Phase4OperationsTests(unittest.TestCase):
         serialized = json.dumps(manifest, ensure_ascii=False)
         self.assertNotIn("password", serialized.lower())
         self.assertNotIn("token", serialized.lower())
+
+    def test_inventory_uses_market_fixture_paths_instead_of_real_home(self):
+        before = snapshot_tree(self.fixture.home)
+        data = skill_browser.inventory(force=True)
+        self.assertEqual(data["pool_root"], str(self.fixture.pool))
+        self.assertTrue(all(str(self.fixture.home) in source["local_path"] for source in data["sources"] if source.get("local_path")))
+        self.assertEqual(before, snapshot_tree(self.fixture.home))
+
+    def test_install_overwrite_preview_and_rollback_restore_replaced_tree(self):
+        original = self._local_source("replace-me", "# old", {"old.txt": "old"})
+        plan = ops.plan_operation(
+            {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(original)},
+                "target": {"layer": "public", "category": "general"},
+            }
+        )
+        installed = self._confirm(plan)
+        target = Path(installed["target"]["path"])
+        old_hash = self.market.local_tree_info(target)["tree_hash"]
+
+        replacement = self._local_source("replace-me-v2", "# new", {"new.txt": "new"})
+        replacement_skill = replacement / "SKILL.md"
+        replacement_skill.write_text(
+            "---\nname: replace-me\ndescription: fixture\n---\n# new\n", encoding="utf-8"
+        )
+        with self.assertRaises(self.market.ConflictError):
+            ops.plan_operation(
+                {
+                    "action": "install",
+                    "asset_type": "skill",
+                    "source": {"type": "local_path", "path": str(replacement)},
+                    "target": {"layer": "public", "category": "general"},
+                }
+            )
+        overwrite_plan = ops.plan_operation(
+            {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(replacement)},
+                "target": {"layer": "public", "category": "general"},
+                "overwrite": True,
+            }
+        )
+        self.assertTrue(overwrite_plan["can_execute"])
+        self.assertTrue(overwrite_plan["before"]["exists"])
+        self.assertIn("old.txt", overwrite_plan["changes"]["removed"])
+        self.assertIn("new.txt", overwrite_plan["changes"]["added"])
+        self.assertIn("SKILL.md", overwrite_plan["changes"]["modified"])
+        self.assertIn("overwrite_existing_target", overwrite_plan["risks"])
+        self.assertNotIn("overwrite_local_changes", overwrite_plan["risks"])
+        overwritten = self._confirm(overwrite_plan)
+        self.assertEqual(overwritten["status"], "success")
+        self.assertTrue((target / "new.txt").is_file())
+        self.assertFalse((target / "old.txt").exists())
+        self.assertTrue(Path(overwritten["backup_dir"]).is_dir())
+
+        rollback_plan = ops.plan_operation(
+            {"action": "rollback", "asset_type": "skill", "record_id": overwritten["record_id"]}
+        )
+        self.assertTrue(rollback_plan["can_execute"])
+        restored = self._confirm(rollback_plan)
+        self.assertEqual(restored["status"], "success")
+        self.assertEqual(self.market.local_tree_info(target)["tree_hash"], old_hash)
+        self.assertTrue((target / "old.txt").is_file())
+        self.assertFalse((target / "new.txt").exists())
+
+    def test_project_asset_target_uses_exact_project_root(self):
+        data = self.fixture.scan().to_dict()
+        asset = next(
+            item
+            for item in data["assets"]
+            if item["type"] == "skill" and item["layer"] == "project" and item["name"] == "project-one-skill"
+        )
+        self.assertEqual(asset["project_root"], str(self.fixture.project_one.resolve()))
+        source = self._local_source("project-one-skill", "# updated")
+        plan = ops.plan_operation(
+            {
+                "action": "update",
+                "asset_type": "skill",
+                "target": {
+                    "layer": "project",
+                    "project": asset["project_root"],
+                    "name": asset["name"],
+                    "path": asset["path"],
+                },
+                "source": {"type": "local_path", "path": str(source)},
+            }
+        )
+        self.assertFalse(plan["can_execute"])
+        self.assertEqual(plan["blocked_reason"], "unknown_local_baseline")
+        self.assertEqual(plan["target"]["project"], str(self.fixture.project_one.resolve()))
+        self.assertEqual(plan["target"]["path"], str((self.fixture.project_one / ".agents/skills/project-one-skill").resolve()))
+        self.assertTrue(plan["warnings"])
+        self.assertEqual(plan["blocked_reason"], "unknown_local_baseline")
+
+        # An explicit allow override is required for unindexed local installations.
+        override = ops.plan_operation(
+            {
+                "action": "update",
+                "asset_type": "skill",
+                "key": asset["path"],
+                "source": {"type": "local_path", "path": str(source)},
+                "allow_local_modified": True,
+            }
+        )
+        self.assertTrue(override["can_execute"])
+        self.assertIn("unknown_local_baseline", override["risks"])
+
+    def test_update_unknown_baseline_is_blocked_until_confirmed(self):
+        target = write_skill(self.fixture.pool / "general", "unindexed-skill")
+        source = self._local_source("unindexed-skill", "# source v2")
+        plan = ops.plan_operation(
+            {
+                "action": "update",
+                "asset_type": "skill",
+                "key": str(target),
+                "source": {"type": "local_path", "path": str(source)},
+            }
+        )
+        self.assertFalse(plan["can_execute"])
+        self.assertEqual(plan["blocked_reason"], "unknown_local_baseline")
+        self.assertIn("unknown_local_baseline", plan["risks"])
+        confirm_plan = ops.plan_operation(
+            {
+                "action": "update",
+                "asset_type": "skill",
+                "key": str(target),
+                "source": {"type": "local_path", "path": str(source)},
+                "allow_local_modified": True,
+            }
+        )
+        self.assertTrue(confirm_plan["can_execute"])
+
+    def test_preflight_make_archive_failure_does_not_change_target(self):
+        source = self._local_source("preflight", "# v1")
+        plan = ops.plan_operation(
+            {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(source)},
+                "target": {"layer": "public", "category": "general"},
+            }
+        )
+        target = Path(plan["target"]["path"])
+        original = self.market._make_archive_dir
+
+        def broken(_name):
+            raise OSError("injected archive failure")
+
+        self.market._make_archive_dir = broken
+        try:
+            with self.assertRaises((OSError, ops.OperationError)):
+                self._confirm(plan)
+            self.assertFalse(target.exists())
+        finally:
+            self.market._make_archive_dir = original
+
+    def test_uninstall_partial_failure_restores_tree_and_index(self):
+        source = self._local_source("un-fail", "# un-fail", {"x.txt": "x"})
+        plan = ops.plan_operation(
+            {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(source)},
+                "target": {"layer": "public", "category": "general"},
+            }
+        )
+        installed = self._confirm(plan)
+        target = Path(installed["target"]["path"])
+        before_hash = self.market.local_tree_info(target)["tree_hash"]
+        original = self.market._save_index
+
+        def broken_save(_data):
+            raise OSError("injected index save failure")
+
+        un_plan = ops.plan_operation({"action": "uninstall", "asset_type": "skill", "key": str(target)})
+        self.market._save_index = broken_save
+        try:
+            with self.assertRaises(ops.OperationError) as context:
+                self._confirm(un_plan)
+            self.assertTrue(context.exception.record.get("rolled_back"))
+        finally:
+            self.market._save_index = original
+        self.assertTrue(target.is_dir())
+        self.assertEqual(self.market.local_tree_info(target)["tree_hash"], before_hash)
+        self.assertIn(str(target), self.market.load_index()["skills"])
+
+    def test_rollback_partial_failure_restores_current_tree(self):
+        source_v1 = self._local_source("rb-fail", "# v1")
+        installed = self._confirm(
+            ops.plan_operation(
+                {
+                    "action": "install",
+                    "asset_type": "skill",
+                    "source": {"type": "local_path", "path": str(source_v1)},
+                    "target": {"layer": "public", "category": "general"},
+                }
+            )
+        )
+        target = Path(installed["target"]["path"])
+        source_v2 = self._local_source("rb-fail", "# v2")
+        updated = self._confirm(
+            ops.plan_operation(
+                {
+                    "action": "update",
+                    "asset_type": "skill",
+                    "key": str(target),
+                    "source": {"type": "local_path", "path": str(source_v2)},
+                }
+            )
+        )
+        current_hash = self.market.local_tree_info(target)["tree_hash"]
+        original = self.market._save_index
+
+        def broken_save(_data):
+            raise OSError("injected rollback index failure")
+
+        rb_plan = ops.plan_operation({"action": "rollback", "asset_type": "skill", "record_id": updated["record_id"]})
+        self.market._save_index = broken_save
+        try:
+            with self.assertRaises(ops.OperationError) as context:
+                self._confirm(rb_plan)
+            self.assertTrue(context.exception.record.get("rolled_back"))
+        finally:
+            self.market._save_index = original
+        self.assertEqual(self.market.local_tree_info(target)["tree_hash"], current_hash)
+
+    def test_rollback_rejects_post_operation_drift_and_missing_backup(self):
+        source = self._local_source("drift-rb", "# v1")
+        plan = ops.plan_operation(
+            {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(source)},
+                "target": {"layer": "public", "category": "general"},
+            }
+        )
+        installed = self._confirm(plan)
+        target = Path(installed["target"]["path"])
+        (target / "local-edit.txt").write_text("edited", encoding="utf-8")
+        with self.assertRaises(self.market.ConflictError):
+            ops.plan_operation({"action": "rollback", "asset_type": "skill", "record_id": installed["record_id"]})
+
+        uninstall_plan = ops.plan_operation(
+            {"action": "uninstall", "asset_type": "skill", "key": str(target)}
+        )
+        uninstalled = self._confirm(uninstall_plan)
+        backup = Path(uninstalled["backup_dir"])
+        (backup / "SKILL.md").write_text("tampered", encoding="utf-8")
+        with self.assertRaises(self.market.ConflictError):
+            ops.plan_operation({"action": "rollback", "asset_type": "skill", "record_id": uninstalled["record_id"]})
+
+    def test_ops_http_auth_one_time_confirmation_and_static_export(self):
+        source = self._local_source("http-skill", "# http")
+        page = skill_browser.render_page("fixture-token")
+        self.assertIn("fixture-token", page)
+        self.assertIn("/api/ops/plan", page)
+        self.assertIn("confirm_token", page)
+        self.assertIn("预览安装计划", page)
+        self.assertIn("预览回滚此操作", page)
+        export = skill_browser.render_export(self.fixture.scan().to_dict())
+        self.assertIn("window.__STATIC__ = true", export)
+        self.assertIn('window.__SM_TOKEN__ = "";', export)
+        self.assertNotIn('window.__SM_TOKEN__ = "fixture-token"', export)
+
+        # Bind loopback on an ephemeral port and exercise the real handler.
+        server = skill_browser.Server(("127.0.0.1", 0), skill_browser.Handler, "fixture-token")
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            payload = {
+                "action": "install",
+                "asset_type": "skill",
+                "source": {"type": "local_path", "path": str(source)},
+                "target": {"layer": "public", "category": "general"},
+            }
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                base + "/api/ops/plan",
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(missing.exception.code, 403)
+            missing.exception.close()
+            self.assertFalse(Path(self.fixture.pool / "general/http-skill").exists())
+
+            headers = {
+                "Content-Type": "application/json",
+                "X-SkillManage-Token": "fixture-token",
+                "Origin": base,
+                "Referer": base + "/",
+                "Sec-Fetch-Site": "same-origin",
+            }
+            req = urllib.request.Request(base + "/api/ops/plan", data=body, method="POST", headers=headers)
+            with urllib.request.urlopen(req, timeout=5) as response:
+                plan = json.loads(response.read().decode("utf-8"))
+            self.assertTrue(plan["ok"])
+            self.assertTrue(plan["can_execute"])
+            self.assertTrue(plan["plan_id"])
+            self.assertTrue(plan["confirm_token"])
+            self.assertFalse(Path(self.fixture.pool / "general/http-skill").exists())
+
+            exec_body = dict(payload, confirm=True, plan_id=plan["plan_id"], confirm_token=plan["confirm_token"])
+            req = urllib.request.Request(
+                base + "/api/ops/execute",
+                data=json.dumps(exec_body).encode("utf-8"),
+                method="POST",
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=5) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(result["status"], "success")
+            self.assertTrue((self.fixture.pool / "general/http-skill/SKILL.md").is_file())
+
+            req = urllib.request.Request(
+                base + "/api/ops/execute",
+                data=json.dumps(exec_body).encode("utf-8"),
+                method="POST",
+                headers=headers,
+            )
+            with self.assertRaises(urllib.error.HTTPError) as reused:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(reused.exception.code, 409)
+            reused.exception.close()
+
+            with urllib.request.urlopen(base + "/api/ops/capabilities", timeout=5) as response:
+                caps = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(caps["supported_asset_types"], ["skill"])
+            with urllib.request.urlopen(base + "/api/ops/records", timeout=5) as response:
+                records = json.loads(response.read().decode("utf-8"))
+            self.assertTrue(any(item["record_id"] == result["record_id"] for item in records["records"]))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 if __name__ == "__main__":
     unittest.main()
