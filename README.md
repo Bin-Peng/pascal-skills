@@ -76,7 +76,7 @@ bash skills/wikipara/tests/run_all.sh
 bash skills/skill-management/scripts/skill-audit.sh --source "$PWD/skills"
 ```
 
-`supervised-delegation/tests` 是纯标准库、零网络的静态契约测试（YAML 子集解析 + 模板/fixture 校验），不调用 Orca 或真实环境，也不随运行包安装。`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目），`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
+`supervised-delegation/tests` 是纯标准库、零网络的静态契约测试（YAML 子集解析 + 模板/fixture 校验），不调用 Orca 或真实环境，也不随运行包安装。`skill-audit.sh` 核对分类目录实体、池内同名、客户端投影落点与 DSH `customSkillDirs`；`CHECK` 退出码 1，`INFO` 不影响退出码。`skill-browser.py` 提供只读三层浏览（公共池 / Bot 私有 / 项目）、阶段 1/2 统一资产/来源视图（资产页左右栏与表头/行边界列宽可拖动，布局保存在浏览器 `localStorage`；Skill 详情附加显示本机翻译 Provider 状态，不覆盖原文），阶段 3 统一 Marketplace Provider / 只读更新候选（`/api/providers`、`/api/provider/*`），以及阶段 4 受控 Skill 写入计划/确认/备份/回滚（`/api/ops/*`，默认 dry-run + 一次性确认 token）；`--export` 快照带各层正文预览，对外分享前先确认不含凭据与本机信息。发布前跑离线自检，不把 `versions/`、测试、缓存和历史证据打进运行包。
 
 ## 回流：定时核对运行副本，把改动收口回权威副本
 

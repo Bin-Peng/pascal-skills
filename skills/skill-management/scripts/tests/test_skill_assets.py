@@ -630,6 +630,43 @@ class UnifiedReadOnlyScanTests(unittest.TestCase):
         self.assertIn('"sources"', html)
         self.assertIn('"assets"', html)
 
+    def test_asset_page_layout_resizers_and_persistence_hooks_are_present(self):
+        page = skill_browser.render_page("fixture-token")
+        export = skill_browser.render_export(self.fixture.scan().to_dict())
+        for html in (page, export):
+            self.assertIn('id="navSplitter"', html)
+            self.assertIn('id="detailSplitter"', html)
+            self.assertIn('id="assetHeadWrap"', html)
+            self.assertIn('id="assetHead"', html)
+            self.assertEqual(html.count('class="col-resizer"'), 6)
+            self.assertIn("const LAYOUT_KEY = 'skill-browser-layout'", html)
+            self.assertIn("localStorage.setItem(LAYOUT_KEY", html)
+            self.assertIn("grid-template-columns:var(--nav-width,230px) 6px minmax(0,1fr) 6px var(--detail-width,430px)", html)
+            self.assertIn("--asset-cols", html)
+            self.assertIn("overflow:auto", html)
+            self.assertIn('role="separator"', html)
+            self.assertIn("addEventListener('pointerdown'", html)
+            self.assertIn("bindPanelSplitter", html)
+            self.assertIn("bindColumnResizers", html)
+            self.assertIn("bindBodyColumnResizers", html)
+            self.assertIn("body-col-resizer", html)
+            self.assertIn("syncAssetHeadScroll", html)
+
+    def test_translation_provider_is_explicitly_unavailable_without_language_pack(self):
+        code, status = skill_browser.translation_status_api()
+        self.assertEqual(code, 200)
+        self.assertFalse(status["available"])
+        self.assertEqual(status["status"], "unavailable")
+        self.assertIn("language_pack", status["error_code"])
+        self.assertTrue(status["read_only"])
+        code, result = skill_browser.translation_api({"asset": ["fixture-skill"]})
+        self.assertEqual(code, 200)
+        self.assertTrue(result["requested"])
+        self.assertNotIn("fixture", json.dumps(result.get("translation"), ensure_ascii=False))
+        page = skill_browser.render_page("fixture-token")
+        self.assertIn("自动翻译 / 翻译补充", page)
+        self.assertIn("/api/translation/status", page)
+
 
 class Phase2AdapterTests(unittest.TestCase):
     def setUp(self):

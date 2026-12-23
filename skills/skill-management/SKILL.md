@@ -212,7 +212,7 @@ python3 scripts/skill-browser.py --port 8799
 python3 scripts/skill-browser.py --export /tmp/skills.html
 ```
 
-覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。浏览与审计保持只读（仅 GET/HEAD；`/api/skill` 只读白名单根内的 `SKILL.md`）；「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容），且不含市场写操作（市场页签只显示禁用说明）。要对外分享先确认这三层都能公开，或只截单项页面。
+覆盖的客户端投影：`~/.claude/skills`、`~/.codex/skills`、`~/.pi/agent/skills`、`~/.dsh/skills`、`~/.config/opencode/skills`。浏览与审计保持只读（仅 GET/HEAD；`/api/skill` 只读白名单根内的 `SKILL.md`）；「审计」页签等价于跑一次 `scripts/skill-audit.sh`（只读子进程），结论应与本页异常页一致：都是 0 `CHECK` 才算干净。页面支持深浅色主题与 `auto / light / dark` 手动切换（默认跟随系统，`--export` 静态快照同样支持）。资产页支持左右分栏分隔条拖动（左栏 180–420px、右详情栏 260–760px）与表格 6 列列宽拖动（表头和可见行边界均提供 10px 命中手柄，单元格强制不换行，窄表格横向滚动且表头/行同步），宽度保存到 `localStorage` 的 `skill-browser-layout`（仅浏览器存储，不写被扫描目录）。Skill 详情会附加显示 `/api/translation` 的本机 Provider 状态；原始名称、description、SKILL.md 永不覆盖，当前系统语言包未安装时明确显示不可用且不发送原文。`--export` 生成的是静态快照，**里面带各层 Skill 的 front matter 与正文预览**（含 Bot / 项目私有内容），且不含市场写操作（市场页签只显示禁用说明）。要对外分享先确认这三层都能公开，或只截单项页面。
 
 #### 阶段 1 统一只读扫描（资产 / 来源）
 
