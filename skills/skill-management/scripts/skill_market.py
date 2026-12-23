@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 import urllib.error
@@ -34,6 +35,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import skill_version  # noqa: E402
 
 HOME = Path.home()
 POOL = HOME / ".agents/skills"
@@ -46,7 +52,7 @@ INDEX_FILE = MARKET_ROOT / "index.json"
 CACHE_DIR = MARKET_ROOT / "cache"
 GH_CACHE_FILE = CACHE_DIR / "github-cache.json"
 
-UA = "skillManage-market/1.0 (+local skill-browser)"
+UA = f"skillManage-market/{skill_version.read_version()} (+local skill-browser)"
 TIMEOUT = 25
 MAX_FILES = 300
 MAX_FILE_BYTES = 5 * 1024 * 1024

@@ -45,6 +45,11 @@ if _SCRIPT_DIR not in sys.path:
 import skill_market as market  # noqa: E402  (same directory, released together)
 import skill_assets as assets_scan  # noqa: E402  (read-only unified scanner)
 import skill_ops as ops  # noqa: E402  (confirmed, backup/rollback Skill operations)
+import skill_version  # noqa: E402  (single-source VERSION/BUILD)
+
+SKILL_VERSION = skill_version.read_version()
+SKILL_BUILD = skill_version.read_build()
+SERVER_VERSION = skill_version.server_version(SKILL_VERSION)
 
 HOME = Path.home()
 POOL = HOME / ".agents/skills"
@@ -838,6 +843,30 @@ def ops_meta_api() -> tuple[int, dict]:
     }
 
 
+def version_api() -> tuple[int, dict]:
+    info = skill_version.version_info()
+    return 200, {
+        "ok": True,
+        "name": "skillManage",
+        "version": info["version"],
+        "build": int(info["build"]),
+        "server": info["server_version"],
+        "read_only": True,
+    }
+
+
+def health_api() -> tuple[int, dict]:
+    info = skill_version.version_info()
+    return 200, {
+        "ok": True,
+        "status": "ok",
+        "version": info["version"],
+        "build": int(info["build"]),
+        "server": info["server_version"],
+        "read_only": True,
+    }
+
+
 # --------------------------------------------------------------------------
 # endpoints
 # --------------------------------------------------------------------------
@@ -1139,9 +1168,12 @@ def market_status_payload() -> dict:
 # HTTP
 # --------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
-    server_version = "skill-browser/2.0"
+    server_version = SERVER_VERSION
     sys_version = ""
     protocol_version = "HTTP/1.1"
+
+    def version_string(self):
+        return SERVER_VERSION
 
     def __getattr__(self, name):
         if name.startswith("do_"):
@@ -1385,6 +1417,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(code, payload, head_only=head_only)
             elif route == "/api/market/status":
                 self._json(200, market_status_payload(), head_only=head_only)
+            elif route == "/api/version":
+                code, payload = version_api()
+                self._json(code, payload, head_only=head_only)
+            elif route == "/api/health":
+                code, payload = health_api()
+                self._json(code, payload, head_only=head_only)
             else:
                 self._json(404, {"error": "not found", "path": route}, head_only=head_only)
         except Exception as exc:  # never take the server down
@@ -3690,7 +3728,8 @@ def main(argv: list[str]) -> int:
         print("try another port, for example --port 8799", file=sys.stderr)
         return 2
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print("skill-browser (127.0.0.1 only; reads GET/HEAD, market writes POST + per-process token)")
+    print(f"{SERVER_VERSION} (127.0.0.1 only; reads GET/HEAD, market writes POST + per-process token)")
+    print(f"  version    {SKILL_VERSION} (build {SKILL_BUILD})")
     print(f"  url        {url}")
     print(f"  pool       {data['pool_root']}")
     print(f"  market     index={market.INDEX_FILE} archive={market.ARCHIVE_ROOT}")

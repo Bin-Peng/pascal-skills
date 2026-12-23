@@ -63,9 +63,17 @@ cd ~/.agents/skills/general/skill-management/scripts/skillManage
 ./build.sh --clean         # 先删 ./build 再构建
 ```
 
-`build.sh` 做的事：`swiftc -O -target <arch>-apple-macosx13.0 -swift-version 5` 编译 `main.swift`
-→ 组装 `.app`（拷 `Info.plist`、写 `PkgInfo`）→ `codesign --force --deep --sign -`（ad-hoc）
+版本号来自 `skills/skill-management/VERSION`，App build 号来自
+`skills/skill-management/BUILD`；`Info.plist` 模板中的 `__SKILL_VERSION__` /
+`__SKILL_BUILD__` 会在构建时被替换，不在脚本里写死旧值。
+
+`build.sh` 做的事：读取并校验 `VERSION`/`BUILD`（若已安装 App 的 build 更高则拒绝回退）
+→ `swiftc -O -target <arch>-apple-macosx13.0 -swift-version 5` 编译 `main.swift`
+→ 组装 `.app`（拷 `Info.plist`、注入 `CFBundleShortVersionString`/`CFBundleVersion`、写 `PkgInfo`）→ `codesign --force --deep --sign -`（ad-hoc）
 → 拷到 `Applications` → `lsregister` 刷新 LaunchServices。
+
+版本发布与校验流程见 `../CHANGELOG.md`、`../verify-version.sh`；以后每次发布需同步递增
+`VERSION`、`BUILD`、Git tag 并重建 App。
 
 为什么用 `-swift-version 5`：Swift 6 语言模式下 `Process.terminationHandler`、`Pipe.readabilityHandler`
 这些回调的 Sendable 约束会报错（AppKit 侧回调本身不是并发安全的），Swift 5 模式保留同一份源码但不做
@@ -127,7 +135,7 @@ App 自己不监听任何端口，只访问 `127.0.0.1`；`Info.plist` 里没有
 | 文件 | 作用 |
 | --- | --- |
 | `main.swift` | 全部逻辑：找 python / 找脚本 / 选端口 / 起进程 / 轮询 / WKWebView / 菜单 / 退出清理 |
-| `Info.plist` | bundle 模板，构建时原样拷进 `.app` |
-| `build.sh` | 一条命令构建 + ad-hoc 签名 + 安装 |
+| `Info.plist` | bundle 模板，构建时注入 `VERSION`/`BUILD` 后拷进 `.app` |
+| `build.sh` | 读取版本源、一条命令构建 + ad-hoc 签名 + 安装 |
 | `open-in-browser.sh` | 浏览器模式：起 python 后用默认浏览器打开，Ctrl-C 收尾 |
 | `README.md` | 本文档 |

@@ -284,6 +284,14 @@ cp -R build/skillManage.app /Applications/   # 只要产物、不让它自动安
 open -a skillManage
 ```
 
+### 版本号治理（skillManage）
+
+- **单一版本源**：`VERSION`（semver，当前 `1.1.0`）与 `BUILD`（单调递增 App build，当前 `2`）在 `skills/skill-management/` 根目录。
+- **共同读取**：`scripts/skill_version.py` 供 `skill-browser.py` 与 `skill_market.py` 读取；`scripts/skillManage/build.sh` 读取同一对文件并注入 `Info.plist`（`__SKILL_VERSION__` / `__SKILL_BUILD__` 占位符）。
+- **服务端入口**：HTTP `Server` 头（`skill-browser/<VERSION>`）、`/api/version`、`/api/health` 返回同一版本与 build；原有 API 不变。
+- **自动校验**：`bash scripts/verify-version.sh --git` 检查版本源、App Info.plist、HTTP header/端点、Git annotated tag 与远端一致性；单元测试见 `scripts/tests/test_version.py`。
+- **每次发布**：同步递增 `VERSION`、`BUILD`，更新 `CHANGELOG.md`，在 main 最终 commit 打 annotated tag `v<semver>` 并推送，备份后同步运行库并用 `build.sh` 重建 App（详见 `CHANGELOG.md`）。
+
 边界：**仅本机自用**，ad-hoc 签名、未 Apple 公证——换机器首次打开可能要在「系统设置 → 隐私与安全性」里放行一次；它按本机目录结构（`~/.agents/skills/<category>/<name>/scripts/`）定位脚本，不是通用安装包。App 只访问 `127.0.0.1`，额外能力仅有刷新视图与打开日志。
 
 ### 归档与运行库双向同步验收
