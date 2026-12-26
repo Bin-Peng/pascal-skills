@@ -1,0 +1,36 @@
+schema_version: 1
+task_mode: supervised-lite
+investigation_id: inv-example-001
+slice_id: S04
+instruction_version: 1
+question: "Which bounded comparison separates the two candidate explanations for the slow job?"
+hypotheses: [H1, H2]
+scope:
+  environment: "example-test-environment"
+  workspace: "path:<project-workspace>"
+  task_root: "/absolute/workspace/tasks/example-project/example-task"
+  time_window:
+    start: "2026-01-01T10:00:00+07:00"
+    end: "2026-01-01T10:15:00+07:00"
+    timezone: "+07:00"
+  allowed: [read_only_queries, read_logs]
+  prohibited: [write_database, restart_service, external_send]
+  query_budget: "At most 6 bounded read-only queries; first log without distinguishing power is progress only."
+input_evidence: []
+deliverable: "Minimal evidence note plus raw paths under slices/S04/evidence/; natural language is accepted."
+b1:
+  criterion: "First bounded comparison that separates H1 from H2, or a retained failed/empty query with evidence."
+  artifact: "slices/S04/evidence/b1.json"
+  wake_method: ask
+  event_id: "msg-example-b1"
+report_events:
+  - b1_can_change_next_choice
+delegation_note:
+  startup: "Non-blocking scope echo; ask only if scope/permission disagrees or an unknown side effect appears."
+  ask_rule: "At B1, unresolved control, conflict, blocker, deadline or planned scope expansion, call real orca ask, end this turn, and wait for reply; short Task is the fallback."
+  status_rule: "Ordinary status/send does not wake the coordinator and is not a checkpoint pass."
+  closure: "Send one worker_done; Bot independently records accept/partial/reject."
+deadline: "2026-01-01T10:20:00+07:00"
+stop_conditions:
+  - "B1 evidence is written and Bot replied; or budget/deadline exhausted; return partial evidence and stop reason."
+  - "Need a decision or authorization: ask and do not expand scope."

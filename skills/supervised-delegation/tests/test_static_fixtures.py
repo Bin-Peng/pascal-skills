@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Static, offline tests for the supervised-delegation archive."""
 import sys
+import json
 import unittest
 from pathlib import Path
 
@@ -18,6 +19,9 @@ from fixture_validate import (  # noqa: E402
     validate_coordinator_receipt,
     validate_evidence_packet,
     validate_investigation_state,
+    validate_lite_decision,
+    validate_lite_decision_log,
+    validate_lite_worker_spec,
     validate_worker_spec,
 )
 
@@ -44,6 +48,9 @@ class ArchiveContractTests(unittest.TestCase):
             "closure_acceptance",
         ):
             self.assertIn(checkpoint_kind, spec_text)
+        self.assertTrue((SKILL_DIR / "templates" / "lite-worker-spec.md").is_file())
+        self.assertTrue((SKILL_DIR / "templates" / "lite-decision.jsonl.example").is_file())
+        self.assertTrue((SKILL_DIR / "templates" / "lite-decision.schema.json").is_file())
 
     def test_simple_task_boundary_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -76,6 +83,75 @@ class ArchiveContractTests(unittest.TestCase):
             self.assertIn(phrase, coordinator + "\n" + skill)
         for phrase in ("ACK", "checkpoint plan", "结构化状态", "产物路径", "样本数", "预算消耗"):
             self.assertIn(phrase, worker)
+
+    def test_lite_protocol_is_natural_language_and_runtime_bound(self):
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        coordinator = (SKILL_DIR / "references" / "coordinator-protocol.md").read_text(encoding="utf-8")
+        worker = (SKILL_DIR / "references" / "worker-contract.md").read_text(encoding="utf-8")
+        orca = (SKILL_DIR / "references" / "orca-integration.md").read_text(encoding="utf-8")
+        for phrase in (
+            "supervised-lite",
+            "普通复杂任务默认",
+            "自然语言即可",
+            "不强制完整 YAML/六字段",
+            "B1",
+            "真实 `ask`",
+            "结束本轮",
+            "短 Task",
+            "普通 `status/send` 不唤醒",
+            "不轮询",
+            "不能只等 `worker_done`",
+            "go/redirect/challenge/stop",
+            "accept/partial/reject",
+            "decision batch",
+            "不能自动降层",
+            "旧 `supervised` 省略 `task_mode`",
+            "静态校验通过只表示",
+        ):
+            self.assertIn(phrase, skill + "\n" + coordinator + "\n" + worker + "\n" + orca)
+        self.assertIn("event_id + slice_id + instruction_version", coordinator)
+        self.assertIn("decisions.jsonl", coordinator)
+        self.assertIn("Worker 禁止写", coordinator)
+        self.assertIn("insufficient", coordinator)
+        self.assertIn("B1", worker)
+        self.assertIn("首条没有区分力的日志只是进度", worker)
+        self.assertIn("已证实阻塞/空结果", worker)
+        self.assertIn("共享假设", coordinator)
+        self.assertIn("独立分支互不阻塞", coordinator)
+        self.assertIn("不能把静态通过说成运行时强制", skill + "\n" + worker + "\n" + orca)
+        examples = (SKILL_DIR / "references" / "lite-examples.md").read_text(encoding="utf-8")
+        for phrase in (
+            "反例",
+            "正例",
+            "insufficient",
+            "decision batch",
+            "accept|partial|reject",
+            "Changliang",
+            "Perform",
+            "共享关联键",
+            "数据量",
+            "单位耗时",
+            "等待",
+            "单分区异常",
+            "最低检查表",
+            "三个判断对照",
+            "有记录不等于有效判断",
+            "静态校验通过不证明判断质量",
+            "不是机器判真伪",
+            "不能验证理由是否真实",
+        ):
+            self.assertIn(phrase, examples)
+        self.assertIn("有记录不等于有效判断", skill + "\n" + coordinator)
+        self.assertIn("排除项、剩余缺口、下一行动边界", coordinator)
+        self.assertIn("worker_done` 后 Bot 独立", coordinator)
+        self.assertIn("旧六字段", coordinator)
+        self.assertIn("旧模板", coordinator)
+        self.assertIn("go` 必须带证据引用", coordinator)
+        self.assertIn("next_boundary", coordinator)
+        self.assertIn("验收通过", coordinator)
+        self.assertIn("证据路径、观察与选项", worker)
+        self.assertIn("自然语言即可", skill)
+        self.assertIn("B1", coordinator)
 
     def test_task_root_layout_is_explicit(self):
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -187,6 +263,57 @@ class WorkerSpecFixtureTests(unittest.TestCase):
         self.assertEqual(validate_worker_spec(document), [])
         document["checkpoints"] = []
         self.assertEqual(validate_worker_spec(document), [])
+
+    def test_lite_worker_spec_is_accepted_without_checkpoint_schema(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.lite.yaml")
+        self.assertEqual(document["task_mode"], "supervised-lite")
+        self.assertNotIn("checkpoints", document)
+        self.assertEqual(validate_worker_spec(document), [])
+        self.assertEqual(validate_lite_worker_spec({
+            "task_mode": "supervised-lite",
+            "question": "Which bounded comparison separates H1 from H2?",
+            "slice_id": "S04",
+            "instruction_version": 1,
+            "scope": {
+                "environment": "example-test-environment",
+                "time_window": {
+                    "start": "2026-01-01T10:00:00+07:00",
+                    "end": "2026-01-01T10:15:00+07:00",
+                    "timezone": "+07:00",
+                },
+                "allowed": ["read_only_queries"],
+                "prohibited": ["write_database"],
+                "budget": "<= 6 queries",
+            },
+            "b1": {
+                "criterion": "First comparison that separates H1/H2 or retained failure evidence.",
+                "artifact": "slices/S04/evidence/b1.json",
+                "wake_method": "ask",
+                "event_id": "msg-example-b1",
+            },
+            "deadline": "2026-01-01T10:20:00+07:00",
+        }), [])
+
+    def test_lite_worker_spec_rejects_ambiguous_or_unsafe_b1(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.lite.yaml")
+        bad = dict(document)
+        bad["b1"] = dict(document["b1"])
+        bad["b1"]["wake_method"] = "status"
+        errors = validate_lite_worker_spec(bad)
+        self.assertTrue(any("wake_method" in item for item in errors), errors)
+        bad["scope"] = dict(document["scope"])
+        bad["scope"]["allowed"] = ["read_only_queries", "write_database"]
+        errors = validate_lite_worker_spec(bad)
+        self.assertTrue(any("conflicting actions" in item for item in errors), errors)
+        self.assertTrue(any("high-risk actions require supervised full" in item for item in errors), errors)
+
+    def test_legacy_supervised_omitted_task_mode_still_requires_checkpoints(self):
+        document = load_yaml_file(FIXTURES / "worker-spec.valid.yaml")
+        document.pop("task_mode")
+        self.assertEqual(validate_worker_spec(document), [])
+        document.pop("checkpoints")
+        errors = validate_worker_spec(document)
+        self.assertTrue(any("supervised specs require at least one checkpoint" in item for item in errors), errors)
 
     def test_checkpoint_requires_all_contract_fields(self):
         document = load_yaml_file(FIXTURES / "worker-spec.three-checkpoints.yaml")
@@ -405,6 +532,102 @@ class InvestigationStateFixtureTests(unittest.TestCase):
         document["scope"]["task_root"] = "/absolute/workspace/tasks/../escape/example-task"
         errors = validate_investigation_state(document)
         self.assertTrue(any("must not contain '..'" in item for item in errors), errors)
+
+
+class LiteDecisionFixtureTests(unittest.TestCase):
+    @staticmethod
+    def _load_jsonl(path):
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_lite_decision_accepts_reasoned_go_with_gaps_and_boundary(self):
+        records = self._load_jsonl(FIXTURES / "lite-decision.valid.jsonl")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(validate_lite_decision(records[0]), [])
+        self.assertEqual(validate_lite_decision_log(records), [])
+        self.assertEqual(records[0]["decision"], "go")
+        self.assertTrue(records[0]["excluded"])
+        self.assertTrue(records[0]["remaining_gaps"])
+        self.assertTrue(records[0]["next_boundary"])
+
+    def test_lite_decision_rejects_mechanical_or_incomplete_record(self):
+        records = self._load_jsonl(FIXTURES / "lite-decision.invalid.jsonl")
+        errors = validate_lite_decision(records[0])
+        self.assertTrue(any("lite_decision.decision" in item for item in errors), errors)
+        self.assertTrue(any("lite_decision.reason" in item for item in errors), errors)
+        self.assertTrue(any("lite_decision.next_boundary" in item for item in errors), errors)
+        # A record alone is static evidence only; the protocol still requires Bot evidence re-read.
+        valid = self._load_jsonl(FIXTURES / "lite-decision.valid.jsonl")[0]
+        without_read = dict(valid)
+        without_read.pop("evidence_read", None)
+        self.assertEqual(validate_lite_decision(without_read), [])
+        bad_batch = dict(valid)
+        bad_batch["decision_batch"] = {
+            "batch_id": "batch-01",
+            "join_key": "task_instance_id=example-123",
+            "time_window": {
+                "start": "2026-01-01T10:00:00+07:00",
+                "end": "2026-01-01T10:15:00+07:00",
+                "timezone": "+07:00",
+            },
+            "isolation": "shared_conflict",
+        }
+        errors = validate_lite_decision(bad_batch)
+        self.assertTrue(any("not go" in item for item in errors), errors)
+
+    def test_lite_decision_dedupes_event_version_and_keeps_batch_consistent(self):
+        records = self._load_jsonl(FIXTURES / "lite-decisions.concurrent-batch.jsonl")
+        self.assertEqual(validate_lite_decision_log(records), [])
+        duplicate = list(records) + [records[0]]
+        errors = validate_lite_decision_log(duplicate)
+        self.assertTrue(any("duplicate event key" in item for item in errors), errors)
+        conflict = [dict(record) for record in records]
+        conflict[1] = dict(conflict[1])
+        conflict[1]["decision_batch"] = dict(conflict[1]["decision_batch"])
+        conflict[1]["decision_batch"]["join_key"] = "task_instance_id=different"
+        errors = validate_lite_decision_log(conflict)
+        self.assertTrue(any("must share join_key" in item for item in errors), errors)
+
+    def test_lite_decision_flags_evidence_read_false_on_go(self):
+        records = self._load_jsonl(FIXTURES / "lite-decision.contradictory-read.jsonl")
+        errors = validate_lite_decision(records[0])
+        self.assertTrue(any("contradictory with decision go" in item for item in errors), errors)
+        # A non-go decision with false evidence_read is not a contradiction by itself.
+        stopped = dict(records[0])
+        stopped["decision"] = "insufficient"
+        self.assertEqual(validate_lite_decision(stopped), [])
+
+    def test_lite_decision_flags_empty_excluded_and_gaps_on_go(self):
+        records = self._load_jsonl(FIXTURES / "lite-decision.empty-contradiction.jsonl")
+        errors = validate_lite_decision(records[0])
+        self.assertTrue(any("go requires at least one exclusion item" in item for item in errors), errors)
+        self.assertTrue(any("go requires at least one remaining gap" in item for item in errors), errors)
+        self.assertTrue(any("static review hint" in item for item in errors), errors)
+        # Empty excluded/remaining_gaps are allowed for non-go decisions.
+        stopped = dict(records[0])
+        stopped["decision"] = "stop"
+        self.assertEqual(validate_lite_decision(stopped), [])
+
+    def test_lite_decision_schema_documents_static_hint_boundaries(self):
+        schema = json.loads((SKILL_DIR / "templates" / "lite-decision.schema.json").read_text(encoding="utf-8"))
+        self.assertIn("cannot validate semantic judgement", schema["description"])
+        self.assertIn("static review hint", schema["properties"]["excluded"]["description"])
+        self.assertIn("static review hint", schema["properties"]["remaining_gaps"]["description"])
+        self.assertIn("true does not prove", schema["properties"]["evidence_read"]["description"])
+        self.assertIn("human review", schema["properties"]["reason"]["description"])
+
+    def test_three_judgement_contrasts_and_review_checklist_are_documented(self):
+        examples = (SKILL_DIR / "references" / "lite-examples.md").read_text(encoding="utf-8")
+        for phrase in (
+            "无区分力首条日志",
+            "字段齐全但理由空泛",
+            "排除/缺口/边界",
+            "insufficient",
+            "人工复核辅助",
+            "机器判真伪",
+        ):
+            self.assertIn(phrase, examples)
+        self.assertIn("证据能说明排除/缺口/边界", examples)
+        self.assertIn("证据已确认，继续查", examples)
 
 
 if __name__ == "__main__":

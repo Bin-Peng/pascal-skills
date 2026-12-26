@@ -35,7 +35,7 @@ pascal-skills/
 
 | skill | 用途 | 依赖 |
 | --- | --- | --- |
-| [supervised-delegation](skills/supervised-delegation/SKILL.md) | 监督式委派协议：Bot 持有目标、验收与 Investigation State，Harness 只提交当前切片的 Evidence Packet；支持按需 Challenge、事件驱动监督、ACK 与版本差异降级。确定性、单步、无需根据中间证据改变方向的任务继续直接处理或一次性委派，不用本 Skill。 | 外部：Orca 官方 `orchestration` Skill（`"${ORCA_CLI_COMMAND:-orca}" skills get orchestration`）与 Orca CLI。 |
+| [supervised-delegation](skills/supervised-delegation/SKILL.md) | 监督式委派协议：普通复杂任务默认 `supervised-lite`（自然语言即可、B1 真实 `ask`/短 Task、Bot 唯一写 append-only 决策记录），高风险/多源冲突/关键反证/多次改向保留 `supervised` full（六字段 checkpoints、Evidence Packet、Investigation State、receipt）；`simple` 保持直接处理。支持按需 Challenge、并发 decision batch、事件驱动监督与版本兼容。 | 外部：Orca 官方 `orchestration` Skill（`"${ORCA_CLI_COMMAND:-orca}" skills get orchestration`）与 Orca CLI。 |
 | [incident-dispatch](skills/incident-dispatch/SKILL.md) | 多源取证的并行分工：一次任务要同时看两个以上信息面、或同一面有多个独立条目、或要串行查十几次才凑齐时，默认用 Orca 并行派工；worker 只交事实与指针，由一人汇总。涵盖**排障、性能归因、耗时排名、对账与审计**。 | 外部：`orca` CLI（`orchestration worker-start`）。内部：§2 的派活判据引用 `model-routing`；项目内的查询方法仍由项目自己的 `incident-*` 规定（没有项目的就用通用判据）。 |
 | [model-routing](skills/model-routing/SKILL.md) | magpie 路由组的用法与选组判据：什么时候给 worker 指定模型组、怎么切、五个已知坑、agent 变慢变笨怎么查。 | 外部：`magpie`（`groups` / `ls` / `visible`）。内部：被 `incident-dispatch` 引用。 |
 | [wikipara](skills/wikipara/SKILL.md) | 维护按 WikiPARA 规则建立的 Markdown 知识库：入库、查询、归档、lint，以及「把库里已有方案应用到目标库」。 | 外部：目标库根的 `AGENTS.md` 与 `system/scripts/`。本仓库是权威源；parawiki 里的同份文件是 `init_vault.py --install-skill` 用的分发副本。 |

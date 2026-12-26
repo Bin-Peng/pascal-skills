@@ -1,0 +1,1 @@
+{"time":"2026-01-01T10:16:00+07:00","slice_id":"S04","instruction_version":1,"event_id":"msg-example-empty","checkpoint":"evidence_b1","evidence_paths":["slices/S04/evidence/b1.json"],"decision":"go","reason":"Evidence exists, continue.","excluded":[],"remaining_gaps":[],"next_boundary":"Continue investigating.","evidence_read":true}

@@ -5,7 +5,9 @@ This module implements only the small YAML subset used by this skill's templates
 and static fixtures: nested mappings, sequences, inline simple lists, and
 scalars. It is deliberately not a general YAML parser and performs no I/O
 outside the explicitly supplied paths. It never invokes Orca, the network, a
-database, or any real environment.
+database, or any real environment. The lite helpers are optional static
+assistance only: a passing result does not prove runtime wake-up, Bot
+judgement, or runtime enforcement.
 
 `investigation_id` remains the protocol's task logical identifier for
 compatibility with existing Evidence Packets. `scope.task_root` is the
@@ -80,7 +82,9 @@ NEXT_ACTIONS = {
     "partial_close",
 }
 PERMISSIONS = {"read_only", "authorized_change"}
-TASK_MODES = {"simple", "supervised"}
+TASK_MODES = {"simple", "supervised", "supervised-lite"}
+LITE_WAKE_METHODS = {"ask", "short_task"}
+LITE_DECISIONS = {"go", "redirect", "challenge", "stop", "accept", "partial", "reject", "insufficient"}
 CHECKPOINT_KINDS = {
     "startup_confirmation",
     "stage_artifact",
@@ -766,6 +770,183 @@ def _validate_reason_fields(document: dict[str, Any], where: str, errors: list[s
         errors.append(f"{where}: stop_reason or wait_reason must be set")
 
 
+def validate_lite_worker_spec(document: Any) -> list[str]:
+    """Optional offline helper for supervised-lite dispatch notes.
+
+    The protocol intentionally allows natural-language lite dispatches. This
+    validator only checks optionally structured notes; a pass is never proof
+    of runtime wake-up or effective coordinator judgement.
+    """
+    errors: list[str] = []
+    required = {
+        "question",
+        "slice_id",
+        "instruction_version",
+        "scope",
+        "b1",
+        "deadline",
+    }
+    if not _required_mapping(document, "lite_spec", required, errors):
+        return errors
+    if document.get("task_mode", "supervised-lite") != "supervised-lite":
+        errors.append("lite_spec.task_mode: must be supervised-lite")
+    if not _is_nonempty_string(document["slice_id"]) or not SLICE_ID.fullmatch(document["slice_id"]):
+        errors.append("lite_spec.slice_id: must match S<digits>")
+    if not _is_integer(document["instruction_version"]) or document["instruction_version"] < 1:
+        errors.append("lite_spec.instruction_version: must be a positive integer")
+    if not _is_nonempty_string(document["question"]):
+        errors.append("lite_spec.question: must be a non-empty string")
+
+    scope = document["scope"]
+    scope_required = {"environment", "time_window", "allowed", "prohibited"}
+    if _required_mapping(scope, "lite_spec.scope", scope_required, errors):
+        budget = scope.get("budget", scope.get("query_budget"))
+        if not _is_nonempty_string(budget):
+            errors.append("lite_spec.scope.budget: must be a non-empty string")
+        for key in ("environment",):
+            if not _is_nonempty_string(scope[key]):
+                errors.append(f"lite_spec.scope.{key}: must be a non-empty string")
+        _check_time_window(scope["time_window"], "lite_spec.scope.time_window", errors)
+        for key in ("allowed", "prohibited"):
+            values = scope[key]
+            if not isinstance(values, list) or not values or not all(_is_nonempty_string(item) for item in values):
+                errors.append(f"lite_spec.scope.{key}: must be a non-empty list of non-empty strings")
+        if isinstance(scope["allowed"], list) and isinstance(scope["prohibited"], list):
+            overlap = set(scope["allowed"]) & set(scope["prohibited"])
+            if overlap:
+                errors.append(f"lite_spec.scope.allowed/prohibited: conflicting actions {sorted(overlap)}")
+            high_risk = {
+                "write_database",
+                "update_database",
+                "delete_data",
+                "delete",
+                "restart_service",
+                "restart",
+                "external_send",
+                "production_change",
+            }
+            if any(item in high_risk for item in scope["allowed"] if isinstance(item, str)):
+                errors.append("lite_spec.scope.allowed: high-risk actions require supervised full, not supervised-lite")
+
+    b1 = document["b1"]
+    b1_required = {"criterion", "artifact", "wake_method"}
+    if _required_mapping(b1, "lite_spec.b1", b1_required, errors):
+        for key in ("criterion", "artifact"):
+            if not _is_nonempty_string(b1[key]):
+                errors.append(f"lite_spec.b1.{key}: must be a non-empty string")
+        if b1["wake_method"] not in LITE_WAKE_METHODS:
+            errors.append(f"lite_spec.b1.wake_method: must be one of {sorted(LITE_WAKE_METHODS)}")
+        if "event_id" in b1 and not _is_nonempty_string(b1["event_id"]):
+            errors.append("lite_spec.b1.event_id: must be a non-empty string")
+    _check_iso_timestamp(document["deadline"], "lite_spec.deadline", errors)
+    return errors
+
+
+def validate_lite_decision(document: Any, batch: bool = False) -> list[str]:
+    """Validate a Bot-authored supervised-lite decision record (static only)."""
+    errors: list[str] = []
+    required = {
+        "time",
+        "slice_id",
+        "instruction_version",
+        "event_id",
+        "checkpoint",
+        "evidence_paths",
+        "decision",
+        "reason",
+        "excluded",
+        "remaining_gaps",
+        "next_boundary",
+    }
+    if not _required_mapping(document, "lite_decision", required, errors):
+        return errors
+    _check_iso_timestamp(document["time"], "lite_decision.time", errors)
+    if not _is_nonempty_string(document["slice_id"]) or not SLICE_ID.fullmatch(document["slice_id"]):
+        errors.append("lite_decision.slice_id: must match S<digits>")
+    if not _is_integer(document["instruction_version"]) or document["instruction_version"] < 1:
+        errors.append("lite_decision.instruction_version: must be a positive integer")
+    if not _is_nonempty_string(document["event_id"]):
+        errors.append("lite_decision.event_id: must be a non-empty string")
+    if not _is_nonempty_string(document["checkpoint"]):
+        errors.append("lite_decision.checkpoint: must be a non-empty string")
+    paths = document["evidence_paths"]
+    if not isinstance(paths, list) or not paths:
+        errors.append("lite_decision.evidence_paths: must be a non-empty list of relative paths")
+    else:
+        for index, path in enumerate(paths):
+            _check_relative_path(path, f"lite_decision.evidence_paths[{index}]", errors)
+    if document["decision"] not in LITE_DECISIONS:
+        errors.append(f"lite_decision.decision: must be one of {sorted(LITE_DECISIONS)}")
+    for key in ("reason", "next_boundary"):
+        if not _is_nonempty_string(document[key]):
+            errors.append(f"lite_decision.{key}: must be a non-empty string")
+    for key in ("excluded", "remaining_gaps"):
+        values = document[key]
+        if not isinstance(values, list) or not all(_is_nonempty_string(item) for item in values):
+            errors.append(f"lite_decision.{key}: must be a list of non-empty strings")
+    if "evidence_read" in document and not isinstance(document["evidence_read"], bool):
+        errors.append("lite_decision.evidence_read: must be a boolean")
+    if "review_note" in document and not _is_nonempty_string(document["review_note"]):
+        errors.append("lite_decision.review_note: must be a non-empty string")
+    if document["decision"] == "go":
+        # Static hints only: these are structural contradiction checks, not a
+        # semantic judgement that the evidence actually supports the reason.
+        if document.get("evidence_read") is False:
+            errors.append("lite_decision.evidence_read: contradictory with decision go (false); do not claim evidence was read")
+        if isinstance(document["excluded"], list) and not document["excluded"]:
+            errors.append("lite_decision.excluded: go requires at least one exclusion item (static review hint; not a semantic proof)")
+        if isinstance(document["remaining_gaps"], list) and not document["remaining_gaps"]:
+            errors.append("lite_decision.remaining_gaps: go requires at least one remaining gap (static review hint; not a semantic proof)")
+    if batch or "decision_batch" in document:
+        group = document.get("decision_batch")
+        if not _required_mapping(group, "lite_decision.decision_batch", {"batch_id", "join_key", "time_window"}, errors):
+            return errors
+        for key in ("batch_id", "join_key"):
+            if not _is_nonempty_string(group[key]):
+                errors.append(f"lite_decision.decision_batch.{key}: must be a non-empty string")
+        _check_time_window(group["time_window"], "lite_decision.decision_batch.time_window", errors)
+        if "isolation" in group and group["isolation"] not in {"independent", "shared_conflict"}:
+            errors.append("lite_decision.decision_batch.isolation: must be independent or shared_conflict")
+        if group.get("isolation") == "shared_conflict" and document["decision"] == "go":
+            errors.append("lite_decision.decision_batch: shared_conflict must pause affected branch, not go")
+        if "slice_ids" in group:
+            slices = group["slice_ids"]
+            if not isinstance(slices, list) or len(slices) < 2 or not all(_is_nonempty_string(item) for item in slices):
+                errors.append("lite_decision.decision_batch.slice_ids: must list at least two slice ids")
+            elif document.get("slice_id") not in slices:
+                errors.append("lite_decision.decision_batch.slice_ids: must include this record's slice_id")
+    return errors
+
+
+def validate_lite_decision_log(records: Any) -> list[str]:
+    """Validate append-only lite decisions and de-duplicate event keys."""
+    errors: list[str] = []
+    if not isinstance(records, list) or not records:
+        return ["lite_decisions: must be a non-empty list of decision mappings"]
+    seen: set[tuple[Any, Any, Any]] = set()
+    batch_shapes: dict[str, tuple[Any, Any]] = {}
+    for index, record in enumerate(records):
+        prefix_errors: list[str] = []
+        local = validate_lite_decision(record)
+        prefix_errors.extend(f"lite_decisions[{index}]: {item}" for item in local)
+        if isinstance(record, dict) and not local:
+            key = (record.get("slice_id"), record.get("instruction_version"), record.get("event_id"))
+            if key in seen:
+                errors.append(f"lite_decisions[{index}]: duplicate event key {key!r}")
+            seen.add(key)
+            batch = record.get("decision_batch")
+            if isinstance(batch, dict):
+                batch_id = batch.get("batch_id")
+                shape = (batch.get("join_key"), batch.get("time_window"))
+                if batch_id in batch_shapes and batch_shapes[batch_id] != shape:
+                    errors.append(
+                        f"lite_decisions[{index}]: batch {batch_id!r} must share join_key and time_window"
+                    )
+                batch_shapes[batch_id] = shape
+        errors.extend(prefix_errors)
+    return errors
+
+
 def validate_worker_spec(document: Any) -> list[str]:
     errors: list[str] = []
     required = {
@@ -834,6 +1015,10 @@ def validate_worker_spec(document: Any) -> list[str]:
         if not checkpoints:
             errors.append("spec.checkpoints: supervised specs require at least one checkpoint")
         else:
+            _check_checkpoints(checkpoints, "spec.checkpoints", errors)
+    elif task_mode == "supervised-lite":
+        # Full YAML/checkpoints are optional for lite; only validate them if supplied.
+        if checkpoints is not None and checkpoints != []:
             _check_checkpoints(checkpoints, "spec.checkpoints", errors)
     elif checkpoints is not None and checkpoints != []:
         _check_checkpoints(checkpoints, "spec.checkpoints", errors)
@@ -1132,6 +1317,10 @@ def validate_archive(skill_dir: Path) -> list[str]:
         "references/worker-contract.md",
         "references/coordinator-protocol.md",
         "references/orca-integration.md",
+        "references/lite-examples.md",
+        "templates/lite-worker-spec.md",
+        "templates/lite-decision.jsonl.example",
+        "templates/lite-decision.schema.json",
         "templates/worker-spec.yaml",
         "templates/coordinator-receipt.yaml",
         "templates/evidence-packet.yaml",
@@ -1142,6 +1331,16 @@ def validate_archive(skill_dir: Path) -> list[str]:
             errors.append(f"missing archive file: {relative}")
     if (skill_dir.parent / "supervised-investigation").exists():
         errors.append("must not create a supervised-investigation fork")
+    for name, pattern in (("lite-worker-spec.md", "自然语言"), ("lite-decision.schema.json", "runtime")):
+        path = skill_dir / "templates" / name
+        if path.is_file():
+            try:
+                content = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                errors.append(f"{name} unreadable: {exc}")
+                continue
+            if pattern not in content:
+                errors.append(f"{name}: must include the documented boundary phrase {pattern!r}")
     return errors
 
 
@@ -1161,4 +1360,16 @@ def validate_builtin_templates(skill_dir: Path) -> list[str]:
             errors.append(f"{relative}: {exc}")
             continue
         errors.extend(f"{relative}: {item}" for item in validator(document))
+    for relative in ("templates/lite-decision.jsonl.example", "templates/lite-decision.schema.json"):
+        path = skill_dir / relative
+        try:
+            text = path.read_text(encoding="utf-8")
+            if ".jsonl" in relative:
+                records = [json.loads(line) for line in text.splitlines() if line.strip()]
+                if not records:
+                    errors.append(f"{relative}: must contain at least one JSON record")
+            else:
+                json.loads(text)
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            errors.append(f"{relative}: invalid JSON/JSONL: {exc}")
     return errors

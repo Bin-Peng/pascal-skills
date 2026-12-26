@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "supervised-lite Bot decision record (optional static helper)",
+  "description": "The Bot is the sole writer. Optional static hints can flag empty excluded/remaining_gaps on go or evidence_read=false on go; they cannot validate semantic judgement and this schema is not runtime enforcement.",
+  "type": "object",
+  "required": [
+    "time",
+    "slice_id",
+    "instruction_version",
+    "event_id",
+    "checkpoint",
+    "evidence_paths",
+    "decision",
+    "reason",
+    "excluded",
+    "remaining_gaps",
+    "next_boundary"
+  ],
+  "properties": {
+    "time": {"type": "string", "format": "date-time"},
+    "slice_id": {"type": "string", "pattern": "^S[0-9]{2,}$"},
+    "instruction_version": {"type": "integer", "minimum": 1},
+    "event_id": {"type": "string", "minLength": 1},
+    "checkpoint": {"type": "string", "minLength": 1},
+    "evidence_paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "decision": {"enum": ["go", "redirect", "challenge", "stop", "accept", "partial", "reject", "insufficient"]},
+    "reason": {"type": "string", "minLength": 1, "description": "Bot's reason after reading raw evidence. Static schema cannot verify that it is meaningful or true; human review checks for generic placeholders."},
+    "excluded": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "What evidence ruled out. Empty with decision go triggers an optional static review hint, not a semantic proof."},
+    "remaining_gaps": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "What remains unknown or unverified. Empty with decision go triggers an optional static review hint, not a semantic proof."},
+    "next_boundary": {"type": "string", "minLength": 1},
+    "evidence_read": {"type": "boolean", "description": "Optional Bot assertion after reading original paths. false with go is a static contradiction; true does not prove the evidence supports the decision."},
+    "review_note": {"type": "string", "minLength": 1},
+    "decision_batch": {
+      "type": "object",
+      "required": ["batch_id", "join_key", "time_window"],
+      "properties": {
+        "batch_id": {"type": "string", "minLength": 1},
+        "join_key": {"type": "string", "minLength": 1},
+        "time_window": {"type": "object"},
+        "isolation": {"enum": ["independent", "shared_conflict"]},
+        "slice_ids": {"type": "array", "minItems": 2, "items": {"type": "string", "pattern": "^S[0-9]{2,}$"}}
+      }
+    }
+  }
+}
