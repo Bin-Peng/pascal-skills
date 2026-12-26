@@ -1,0 +1,17 @@
+# Runtime state and secrets never belong in Git.
+/data/
+/logs/
+/venv/
+/models/
+/run/
+/artifacts/
+**/__pycache__/
+*.pyc
+*.log
+config/root-api-key
+config/ovcli.conf.bak-*
+backups/
+tokens.json
+rotations.json
+manifest-*.json
+manifest.json

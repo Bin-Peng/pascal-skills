@@ -1,0 +1,47 @@
+{
+  "report": "group-rename-check",
+  "date": "2026-12-19",
+  "redacted": true,
+  "health": {
+    "status": "ok",
+    "adapter": "0.2.0",
+    "openviking": "ok",
+    "openviking_version": "0.5.8",
+    "principals": 5,
+    "groups": {
+      "group-a": 3,
+      "group-b": 2
+    }
+  },
+  "in_group_readable": true,
+  "cross_group_isolated": true,
+  "in_group_checks": {
+    "group-a": {
+      "writer_self": true,
+      "peers": 2
+    },
+    "group-b": {
+      "writer_self": true,
+      "peers": 1
+    }
+  },
+  "cross_group_checks": {
+    "group-a": {
+      "outsiders_tested": 2,
+      "leaked": 0
+    },
+    "group-b": {
+      "outsiders_tested": 3,
+      "leaked": 0
+    }
+  },
+  "cleanup": {
+    "deleted": 2,
+    "group_hits_after_cleanup": {
+      "group-a": 8,
+      "group-b": 5
+    },
+    "note": "Search index reclamation is asynchronous."
+  },
+  "note": "All real bot IDs, writer identities, URIs and token references were removed."
+}

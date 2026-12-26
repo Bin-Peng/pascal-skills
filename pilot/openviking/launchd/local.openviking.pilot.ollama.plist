@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.openviking.pilot.ollama</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__SUPPORT__/ollama-run.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>WorkingDirectory</key>
+	<string>__SUPPORT__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>OPENVIKING_RUNTIME_HOME</key>
+		<string>__SUPPORT__</string>
+		<key>OLLAMA_HOST</key>
+		<string>127.0.0.1:19346</string>
+		<key>OLLAMA_KEEP_ALIVE</key>
+		<string>-1</string>
+		<key>OLLAMA_MODELS</key>
+		<string>__SOURCE_HOME__/models/ollama</string>
+		<key>OLLAMA_NUM_PARALLEL</key>
+		<string>2</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>__SUPPORT__/logs/ollama.launchd.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__SUPPORT__/logs/ollama.launchd.err.log</string>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>15</integer>
+</dict>
+</plist>

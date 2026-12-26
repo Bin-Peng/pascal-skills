@@ -1,0 +1,37 @@
+{
+  "providers": {
+    "magpie": {
+      "api": "openai-completions",
+      "apiKey": "magpie",
+      "baseUrl": "http://127.0.0.1:3425/v1",
+      "compat": {
+        "sendSessionAffinityHeaders": true
+      },
+      "models": [
+        {
+          "contextWindow": 1000000,
+          "cost": {
+            "cacheRead": 0.000375,
+            "cacheWrite": 0,
+            "input": 0.01875,
+            "output": 0.075
+          },
+          "id": "group/coding",
+          "input": ["text", "image"],
+          "maxTokens": 128000,
+          "name": "coding · routing group",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "high": "high",
+            "low": "low",
+            "max": "max",
+            "medium": "medium",
+            "minimal": "minimal",
+            "off": null,
+            "xhigh": "xhigh"
+          }
+        }
+      ]
+    }
+  }
+}

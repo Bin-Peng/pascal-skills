@@ -1,0 +1,21 @@
+{
+  "report": "group-rename-peer-read",
+  "date": "2026-12-19",
+  "redacted": true,
+  "peer_read_ok": true,
+  "groups": {
+    "group-a": {
+      "peer_read_ok": true,
+      "peer_count": 2,
+      "outsider_denied": true,
+      "error": "scope_denied"
+    },
+    "group-b": {
+      "peer_read_ok": true,
+      "peer_count": 1,
+      "outsider_denied": true,
+      "error": "scope_denied"
+    }
+  },
+  "note": "URIs, resource file names and bot IDs were removed."
+}

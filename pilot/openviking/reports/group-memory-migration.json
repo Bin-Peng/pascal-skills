@@ -1,0 +1,26 @@
+{
+  "report": "group-memory-migration",
+  "date": "2026-12-18",
+  "redacted": true,
+  "applied": true,
+  "legacy_total": 11,
+  "totals": {
+    "copied": 11,
+    "deduped": 0,
+    "conflict": 0,
+    "failed": 0,
+    "skipped_existing": 0
+  },
+  "groups": {
+    "group-a": {
+      "source_files": 7,
+      "target_files": 7
+    },
+    "group-b": {
+      "source_files": 4,
+      "target_files": 4
+    }
+  },
+  "note": "Detailed resource IDs, bot IDs and memory file names were removed for the public repository.",
+  "superseded_by": "reports/group-rename.json"
+}

@@ -1,0 +1,17 @@
+{
+  "report": "group-rename-scope-denied",
+  "date": "2026-12-19",
+  "redacted": true,
+  "all_denied": true,
+  "cases": [
+    "old_group_scope_a",
+    "old_group_scope_b",
+    "other_group_new_scope",
+    "own_old_bot_scope",
+    "traversal",
+    "scope_root_only",
+    "absolute_outside"
+  ],
+  "error": "scope_denied",
+  "note": "Real bot name and group names were removed."
+}

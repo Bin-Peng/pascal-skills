@@ -1,0 +1,27 @@
+{
+  "report": "group-share-check",
+  "date": "2026-12-18",
+  "redacted": true,
+  "health": {
+    "status": "ok",
+    "adapter": "0.2.0",
+    "openviking": "ok",
+    "openviking_version": "0.5.8",
+    "principals": 5,
+    "groups": {
+      "old-group-a": 3,
+      "old-group-b": 2
+    }
+  },
+  "in_group_readable": true,
+  "cross_group_isolated": true,
+  "cleanup": {
+    "deleted": 2,
+    "group_hits_after_cleanup": {
+      "old-group-a": 8,
+      "old-group-b": 5
+    }
+  },
+  "superseded_by": "reports/group-rename.json",
+  "note": "Historical share check; real bot IDs, URIs and group names were removed."
+}

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 19347
+  },
+  "openviking": {
+    "base_url": "http://127.0.0.1:19345",
+    "timeout_seconds": 8,
+    "api_key_file": "~/.openviking-bot-memory/backend-api-key"
+  },
+  "defaults": {
+    "limit": 6,
+    "max_content_chars": 8000,
+    "max_read_chars": 20000,
+    "proposal_ttl_seconds": 600
+  },
+  "groups": {
+    "group-a": {
+      "scope": "viking://resources/orca-bot-memory/groups/group-a"
+    },
+    "group-b": {
+      "scope": "viking://resources/orca-bot-memory/groups/group-b"
+    }
+  },
+  "principals": [
+    {
+      "bot_id": "REPLACE-WITH-ORCA-BOT-UUID",
+      "name": "example-bot",
+      "group": "group-a",
+      "scope": "viking://resources/orca-bot-memory/groups/group-a",
+      "token_sha256": "REPLACE-WITH-SHA256-OF-A-RANDOM-43-CHAR-TOKEN"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "report": "group-rename",
+  "date": "2026-12-19",
+  "redacted": true,
+  "rename": {
+    "old-group-a": "group-a",
+    "old-group-b": "group-b"
+  },
+  "verify": {
+    "ok": true,
+    "groups": {
+      "old-group-a": {
+        "source_files": 9,
+        "target_files": 9,
+        "bytes_source": 2625,
+        "bytes_target": 2616,
+        "missing_in_target": 0,
+        "extra_in_target": 0,
+        "content_mismatch": 0
+      },
+      "old-group-b": {
+        "source_files": 6,
+        "target_files": 6,
+        "bytes_source": 1913,
+        "bytes_target": 1925,
+        "missing_in_target": 0,
+        "extra_in_target": 0,
+        "content_mismatch": 0
+      }
+    }
+  },
+  "labels": {
+    "applied": true,
+    "status": "relabelled"
+  },
+  "copy": {
+    "status": "copied",
+    "old_scopes_kept": true
+  },
+  "note": "Resource names, operation IDs, account names and member IDs were removed."
+}
